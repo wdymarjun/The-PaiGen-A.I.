@@ -325,16 +325,10 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
         if not api_key:
             return ""
         try:
-            prompt_txt = "\n".join(f"[{m['role'].upper()}]: {m['content'][:1600]}" for m in messages[-4:])
             if os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"):
-                g_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-                g_model = os.getenv("PAIGEN_FRONTIER_MODEL", "gemini-2.5-flash")
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{g_model}:generateContent?key={g_key}"
-                body = {"contents": [{"parts": [{"text": prompt_txt}]}]}
-                req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
-                with urllib.request.urlopen(req, timeout=20) as resp:
-                    res = json.loads(resp.read().decode("utf-8"))
-                ans = res.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "").strip()
+                from paigen.brain import gemini_provider
+                g_model = os.getenv("PAIGEN_FRONTIER_MODEL", gemini_provider.DEFAULT_GEMINI_MODEL)
+                ans = gemini_provider.generate_text(messages[-6:], model=g_model, temperature=0.25, timeout=20.0)
             else:
                 req = urllib.request.Request(
                     "https://api.openai.com/v1/chat/completions",
@@ -354,6 +348,31 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
                 return ans
         except Exception as exc:
             logger.debug(f"Frontier escalation skipped: {exc}")
+        return ""
+
+    def _fallback_gemini_answer(self, messages: List[Dict[str, str]], user_input: str, ctx: TelemetryContext) -> str:
+        """Seamless Gemini API failover when local Ollama is offline."""
+        try:
+            from paigen.brain import gemini_provider
+            if not gemini_provider.is_configured():
+                return ""
+            ans = gemini_provider.generate_text(
+                messages,
+                model=gemini_provider.DEFAULT_GEMINI_MODEL,
+                temperature=0.35,
+                max_output_tokens=1024,
+                timeout=25.0,
+            )
+            if ans:
+                self.db.add_message(ctx.session_id, "assistant", ans, metadata={"gemini_fallback": True})
+                try:
+                    from paigen.brain.autolearner import log_training_sample
+                    log_training_sample(user_input, ans, reasoning_style="gemini_offline_fallback")
+                except Exception:
+                    pass
+                return ans
+        except Exception as exc:
+            logger.debug(f"Gemini offline fallback failed: {exc}")
         return ""
 
     def _refine_complex_answer(self, user_input: str, draft: str, options: Dict[str, Union[int, float]]) -> str:
@@ -481,6 +500,12 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
                 self.db.add_message(ctx.session_id, "assistant", frontier_ans, metadata={"frontier_distilled": True})
                 return frontier_ans
 
+        from paigen.brain.gemini_provider import OLLAMA_CIRCUIT, is_configured as _gemini_ok
+        if OLLAMA_CIRCUIT.is_open() and _gemini_ok():
+            gem_ans = self._fallback_gemini_answer(messages, user_input, ctx)
+            if gem_ans:
+                return gem_ans
+
         payload = {
             "model": self.model_name,
             "messages": messages,
@@ -498,6 +523,7 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
 
         try:
             with urllib.request.urlopen(req, timeout=45) as resp:
+                OLLAMA_CIRCUIT.reset()
                 result = json.loads(resp.read().decode("utf-8"))
                 assistant_message = result.get("message", {}).get("content", "")
                 if is_complex and assistant_message:
@@ -505,6 +531,10 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
                 self.db.add_message(ctx.session_id, "assistant", assistant_message)
                 return assistant_message
         except (urllib.error.URLError, TimeoutError, OSError) as e:
+            OLLAMA_CIRCUIT.trip(str(e))
+            gem_ans = self._fallback_gemini_answer(messages, user_input, ctx)
+            if gem_ans:
+                return gem_ans
             fallback = (
                 f"[Local Model Offline] Ollama is not currently responding at {self.ollama_base_url}. "
                 f"Ensure Ollama is started locally (`ollama serve`). (Error: {e})"
@@ -540,6 +570,17 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
             except Exception as e:
                 logger.debug(f"AutoLearner routing exception ({e}), falling back to direct chat.")
 
+        from paigen.brain import gemini_provider
+        if gemini_provider.OLLAMA_CIRCUIT.is_open() and gemini_provider.is_configured():
+            gem_chunks: List[str] = []
+            for tok in gemini_provider.stream_text(messages, temperature=0.35, max_output_tokens=1024):
+                gem_chunks.append(tok)
+                yield tok
+            if gem_chunks:
+                full_gem = "".join(gem_chunks)
+                self.db.add_message(ctx.session_id, "assistant", full_gem, metadata={"gemini_fallback": True})
+                return
+
         payload = {
             "model": self.model_name,
             "messages": messages,
@@ -558,6 +599,7 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
         accumulated_chunks: List[str] = []
         try:
             with urllib.request.urlopen(req, timeout=45) as resp:
+                gemini_provider.OLLAMA_CIRCUIT.reset()
                 for line in resp:
                     if not line:
                         continue
@@ -579,6 +621,21 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
             self.db.add_message(ctx.session_id, "assistant", full_response)
 
         except (urllib.error.URLError, TimeoutError, OSError) as e:
+            gemini_provider.OLLAMA_CIRCUIT.trip(str(e))
+            if gemini_provider.is_configured():
+                gem_chunks = []
+                for tok in gemini_provider.stream_text(messages, temperature=0.35, max_output_tokens=1024):
+                    gem_chunks.append(tok)
+                    yield tok
+                if gem_chunks:
+                    full_gem = "".join(gem_chunks)
+                    self.db.add_message(ctx.session_id, "assistant", full_gem, metadata={"gemini_fallback": True})
+                    try:
+                        from paigen.brain.autolearner import log_training_sample
+                        log_training_sample(user_input, full_gem, reasoning_style="gemini_offline_fallback")
+                    except Exception:
+                        pass
+                    return
             err_msg = f"[Local Model Offline] Cannot connect to Ollama at {self.ollama_base_url}: {e}"
             yield err_msg
             self.db.add_message(ctx.session_id, "assistant", err_msg, metadata={"offline_fallback": True})

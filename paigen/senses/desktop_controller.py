@@ -738,18 +738,19 @@ class DesktopController(metaclass=_DesktopControllerMeta):
         if not b64_img:
             return "Unable to capture the screen at this moment."
 
+        vision_prompt = (
+            "You have direct vision of the user's computer screen. "
+            "Analyze the open windows, active software, code, browser tabs, AI chat responses, or errors accurately and concisely. "
+            "Do NOT transcribe passwords, tokens, OTPs, or financial numbers. "
+            "Question: " + question
+        )
         payload = {
             "model": VISION_MODEL,
             "stream": False,
             "keep_alive": "25s",
             "messages": [{
                 "role": "user",
-                "content": (
-                    "You have direct vision of the user's computer screen. "
-                    "Analyze the open windows, active software, code, browser tabs, AI chat responses, or errors accurately and concisely. "
-                    "Do NOT transcribe passwords, tokens, OTPs, or financial numbers. "
-                    "Question: " + question
-                ),
+                "content": vision_prompt,
                 "images": [b64_img],
             }],
             "options": {"temperature": 0.2, "num_ctx": 2048, "num_predict": 220},
@@ -761,17 +762,25 @@ class DesktopController(metaclass=_DesktopControllerMeta):
             headers={"Content-Type": "application/json"},
             method="POST",
         )
+        raw = ""
         try:
             with urllib.request.urlopen(req, timeout=45) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
                 raw = res.get("message", {}).get("content", "").strip()
-                try:
-                    from paigen.brain.ai_style_trainer import scrub_sensitive_text
-                    return scrub_sensitive_text(raw)
-                except Exception:
-                    return raw
         except Exception as exc:
-            return f"[Vision Error]: {exc}"
+            try:
+                from paigen.brain import gemini_provider
+                if gemini_provider.is_configured():
+                    raw = gemini_provider.generate_vision(vision_prompt, b64_img)
+            except Exception:
+                pass
+            if not raw:
+                return f"[Vision Error]: {exc}"
+        try:
+            from paigen.brain.ai_style_trainer import scrub_sensitive_text
+            return scrub_sensitive_text(raw)
+        except Exception:
+            return raw
 
     @classmethod
     def _collect_uia_clickables(cls, max_items: int = 35) -> List[Dict[str, Any]]:
@@ -936,14 +945,22 @@ class DesktopController(metaclass=_DesktopControllerMeta):
             headers={"Content-Type": "application/json"},
             method="POST",
         )
+        data = None
         try:
             with urllib.request.urlopen(req, timeout=25) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
                 raw_json = res.get("message", {}).get("content", "").strip()
             data = json.loads(raw_json)
         except Exception as exc:
-            logger.warning("SoM VLM lookup failed: %s", exc)
-            return None
+            try:
+                from paigen.brain import gemini_provider
+                if gemini_provider.is_configured():
+                    data = gemini_provider.generate_json(prompt, schema, b64_jpeg=b64_img)
+            except Exception:
+                data = None
+            if data is None:
+                logger.warning("SoM VLM lookup failed: %s", exc)
+                return None
 
         conf = float(data.get("confidence", 0.0) or 0.0)
         if candidates and "box_id" in data:
@@ -1047,6 +1064,20 @@ class DesktopController(metaclass=_DesktopControllerMeta):
                 content = res.get("message", {}).get("content", "").strip().strip('"')
                 return content if content else f"Hey {recipient}, {concept}"
         except Exception:
+            try:
+                from paigen.brain import gemini_provider
+                if gemini_provider.is_configured():
+                    content = gemini_provider.generate_text(
+                        prompt,
+                        model=gemini_provider.FAST_GEMINI_MODEL,
+                        temperature=0.7,
+                        max_output_tokens=180,
+                        timeout=15.0,
+                    ).strip().strip('"')
+                    if content:
+                        return content
+            except Exception:
+                pass
             return f"Hey {recipient}, {concept}"
 
     @classmethod
@@ -1406,14 +1437,27 @@ class DesktopController(metaclass=_DesktopControllerMeta):
             with urllib.request.urlopen(req, timeout=4) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
                 act = res.get("message", {}).get("content", "").strip().upper()
-                if act in (
-                    "SCROLL_DOWN", "SCROLL_UP", "ZOOM_IN", "ZOOM_OUT",
-                    "NEW_TAB", "CLOSE_TAB", "REFRESH", "PLAY_PAUSE",
-                    "FULLSCREEN", "MINIMIZE_ALL",
-                ):
-                    return act
         except Exception:
-            pass
+            act = ""
+            try:
+                from paigen.brain import gemini_provider
+                if gemini_provider.is_configured():
+                    act = gemini_provider.generate_text(
+                        command,
+                        system_instruction=payload["messages"][0]["content"],
+                        model=gemini_provider.FAST_GEMINI_MODEL,
+                        temperature=0.0,
+                        max_output_tokens=16,
+                        timeout=4.0,
+                    ).strip().upper()
+            except Exception:
+                act = ""
+        if act in (
+            "SCROLL_DOWN", "SCROLL_UP", "ZOOM_IN", "ZOOM_OUT",
+            "NEW_TAB", "CLOSE_TAB", "REFRESH", "PLAY_PAUSE",
+            "FULLSCREEN", "MINIMIZE_ALL",
+        ):
+            return act
         return None
 
     @classmethod
@@ -1522,13 +1566,15 @@ class DesktopController(metaclass=_DesktopControllerMeta):
 
         msg: Dict[str, Any] = {"role": "user", "content": prompt}
         model_to_use = CHAT_MODEL
+        b64_img = None
         if im is not None and len(candidates) < 3:
             model_to_use = VISION_MODEL
             small = im.copy()
             small.thumbnail((1024, 1024))
             buf = io.BytesIO()
             small.save(buf, format="JPEG", quality=75)
-            msg["images"] = [base64.b64encode(buf.getvalue()).decode("ascii")]
+            b64_img = base64.b64encode(buf.getvalue()).decode("ascii")
+            msg["images"] = [b64_img]
 
         payload = {
             "model": model_to_use,
@@ -1544,9 +1590,17 @@ class DesktopController(metaclass=_DesktopControllerMeta):
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            res = json.loads(resp.read().decode("utf-8"))
-            return json.loads(res.get("message", {}).get("content", "{}"))
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+                return json.loads(res.get("message", {}).get("content", "{}"))
+        except Exception:
+            from paigen.brain import gemini_provider
+            if gemini_provider.is_configured():
+                gem_res = gemini_provider.generate_json(prompt, schema, b64_jpeg=b64_img)
+                if gem_res is not None:
+                    return gem_res
+            raise
 
     @classmethod
     def run_operator_loop(

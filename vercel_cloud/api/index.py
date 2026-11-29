@@ -363,29 +363,56 @@ def _cloud_llm_reply(query: str) -> Dict[str, Any]:
         except Exception:
             pass
 
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
     if gemini_key:
         try:
-            url = (
-                "https://generativelanguage.googleapis.com/v1beta/models/"
-                f"gemini-2.0-flash:generateContent?key={urllib.parse.quote(gemini_key)}"
+            feed = STORE.get_json("paigen:chat_feed") or []
+            recent_turns = []
+            for item in feed[-7:]:
+                t = str(item.get("text", "")).strip()
+                r = str(item.get("role", "user")).upper()
+                if t and t != query:
+                    recent_turns.append(f"[{r}]: {t[:800]}")
+            prompt_input = (
+                "\n".join(recent_turns + [f"[USER]: {query}"])
+                if recent_turns
+                else query
             )
+            gemini_model = os.getenv("PAIGEN_GEMINI_MODEL", "gemini-4-hydrogen").strip()
             payload = {
-                "systemInstruction": {"parts": [{"text": system_prompt}]},
-                "contents": [{"role": "user", "parts": [{"text": query}]}],
+                "model": gemini_model,
+                "system_instruction": system_prompt,
+                "input": prompt_input,
+                "generation_config": {"temperature": 0.35, "max_output_tokens": 700},
+                "store": False,
             }
             req = urllib.request.Request(
-                url,
+                "https://generativelanguage.googleapis.com/v1/interactions",
                 data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": gemini_key,
+                },
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=15) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                txt = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                if PARENT_CORE_OK and _SQLITE_STORE is not None:
-                    _SQLITE_STORE.add_message("render_parent", "assistant", txt)
-                return {"reply": txt, "engine": "render_gemini", "psychology": prof}
+                txt = (data.get("output_text") or "").strip()
+                if not txt:
+                    parts_out = []
+                    for key in ("outputs", "steps"):
+                        for node in (data.get(key) or []):
+                            if isinstance(node, dict) and node.get("type") == "text" and node.get("text"):
+                                parts_out.append(node["text"])
+                            elif isinstance(node, dict):
+                                for sub in (node.get("outputs") or []):
+                                    if isinstance(sub, dict) and sub.get("type") == "text" and sub.get("text"):
+                                        parts_out.append(sub["text"])
+                    txt = "\n".join(parts_out).strip()
+                if txt:
+                    if PARENT_CORE_OK and _SQLITE_STORE is not None:
+                        _SQLITE_STORE.add_message("render_parent", "assistant", txt)
+                    return {"reply": txt, "engine": "render_gemini", "psychology": prof}
         except Exception:
             pass
 

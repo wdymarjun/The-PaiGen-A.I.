@@ -737,6 +737,7 @@ def query_structured_synthesis(
         ],
         "options": {"temperature": 0.15, "num_predict": 700, "num_ctx": 4096},
     }
+    parsed = None
     try:
         req = urllib.request.Request(
             f"{ollama_url.rstrip('/')}/api/chat",
@@ -748,8 +749,20 @@ def query_structured_synthesis(
             raw = json.loads(resp.read().decode("utf-8"))["message"]["content"]
             parsed = json.loads(raw)
     except Exception as exc:
-        logger.warning("Structured synthesis failed for '%s': %s", topic, exc)
-        return None
+        try:
+            from paigen.brain import gemini_provider
+            if gemini_provider.is_configured():
+                parsed = gemini_provider.generate_json(
+                    prompt=payload["messages"][1]["content"],
+                    schema=SYNTHESIS_SCHEMA,
+                    system_instruction=payload["messages"][0]["content"],
+                    timeout=timeout_sec,
+                )
+        except Exception:
+            parsed = None
+        if parsed is None:
+            logger.warning("Structured synthesis failed for '%s': %s", topic, exc)
+            return None
 
     grounding = verify_evidence_grounding(parsed.get("evidence_quotes", []), retrieved_context)
     parsed["grounding_score"] = grounding
@@ -1043,7 +1056,19 @@ class AutonomousStyleStudio:
             with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
                 return json.loads(resp.read().decode("utf-8")).get("message", {}).get("content", "").strip()
         except Exception as exc:
-            logger.debug("Ollama query failed: %s", exc)
+            logger.debug("Ollama query failed (%s); trying Gemini failover.", exc)
+            try:
+                from paigen.brain import gemini_provider
+                if gemini_provider.is_configured():
+                    return gemini_provider.generate_text(
+                        user_msg,
+                        system_instruction=system_content,
+                        temperature=temperature,
+                        max_output_tokens=max_tokens,
+                        timeout=timeout_sec,
+                    )
+            except Exception:
+                pass
             return ""
 
     @classmethod
