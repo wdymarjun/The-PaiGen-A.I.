@@ -399,40 +399,46 @@ def _cloud_llm_reply(query: str) -> Dict[str, Any]:
                 else query
             )
             gemini_model = os.getenv("PAIGEN_GEMINI_MODEL", "gemini-4-hydrogen").strip()
-            payload = {
-                "model": gemini_model,
-                "system_instruction": system_prompt,
-                "input": prompt_input,
-                "generation_config": {"temperature": 0.35, "max_output_tokens": 700},
-                "store": False,
-            }
-            req = urllib.request.Request(
-                "https://generativelanguage.googleapis.com/v1/interactions",
-                data=json.dumps(payload).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": gemini_key,
-                },
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                txt = (data.get("output_text") or "").strip()
-                if not txt:
-                    parts_out = []
-                    for key in ("outputs", "steps"):
-                        for node in (data.get(key) or []):
-                            if isinstance(node, dict) and node.get("type") == "text" and node.get("text"):
-                                parts_out.append(node["text"])
-                            elif isinstance(node, dict):
-                                for sub in (node.get("outputs") or []):
-                                    if isinstance(sub, dict) and sub.get("type") == "text" and sub.get("text"):
-                                        parts_out.append(sub["text"])
-                    txt = "\n".join(parts_out).strip()
-                if txt:
-                    if PARENT_CORE_OK and _SQLITE_STORE is not None:
-                        _SQLITE_STORE.add_message("render_parent", "assistant", txt)
-                    return {"reply": txt, "engine": "render_gemini", "psychology": prof}
+            fallback_model = os.getenv("PAIGEN_GEMINI_FAST_MODEL", "gemini-3.5-flash-lite").strip()
+            models_to_try = [gemini_model] if gemini_model == fallback_model else [gemini_model, fallback_model]
+            for m_name in models_to_try:
+                try:
+                    payload = {
+                        "model": m_name,
+                        "system_instruction": system_prompt,
+                        "input": prompt_input,
+                        "generation_config": {"temperature": 0.35, "max_output_tokens": 700},
+                        "store": False,
+                    }
+                    req = urllib.request.Request(
+                        "https://generativelanguage.googleapis.com/v1/interactions",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={
+                            "Content-Type": "application/json",
+                            "x-goog-api-key": gemini_key,
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                        txt = (data.get("output_text") or "").strip()
+                        if not txt:
+                            parts_out = []
+                            for key in ("outputs", "steps"):
+                                for node in (data.get(key) or []):
+                                    if isinstance(node, dict) and node.get("type") == "text" and node.get("text"):
+                                        parts_out.append(node["text"])
+                                    elif isinstance(node, dict):
+                                        for sub in (node.get("outputs") or []):
+                                            if isinstance(sub, dict) and sub.get("type") == "text" and sub.get("text"):
+                                                parts_out.append(sub["text"])
+                            txt = "\n".join(parts_out).strip()
+                        if txt:
+                            if PARENT_CORE_OK and _SQLITE_STORE is not None:
+                                _SQLITE_STORE.add_message("render_parent", "assistant", txt)
+                            return {"reply": txt, "engine": "render_gemini", "model": m_name, "psychology": prof}
+                except Exception:
+                    continue
         except Exception:
             pass
 

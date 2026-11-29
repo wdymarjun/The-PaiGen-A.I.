@@ -88,7 +88,7 @@ PRIVACY_WINDOW_BLOCKLIST = (
 
 SECRET_PATTERNS = (
     re.compile(r"(?i)(api[_-]?key|token|secret|password|passwd|bearer)\s*[:=]\s*['\"]?[\w\-\.]{8,}['\"]?"),
-    re.compile(r"\b(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z\-_]{35})\b"),
+    re.compile(r"\b(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z\-_]{35}|AQ\.[0-9A-Za-z\-_]{30,})\b"),
     re.compile(r"\b(?:\d[ -]*?){13,16}\b"),
     re.compile(r"\b\d{6}\b"),
 )

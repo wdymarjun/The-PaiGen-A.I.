@@ -202,36 +202,41 @@ def generate_text(
 
     gen_cfg = {"temperature": float(temperature), "max_output_tokens": int(max_output_tokens)}
 
-    client = _get_genai_client(api_key)
-    if client is not None:
-        try:
-            kwargs: Dict[str, Any] = {
-                "model": chosen_model,
-                "input": prompt_txt,
-                "generation_config": gen_cfg,
-                "store": False,
-            }
-            if sys_txt:
-                kwargs["system_instruction"] = sys_txt
-            interaction = client.interactions.create(**kwargs)
-            return (getattr(interaction, "output_text", None) or "").strip()
-        except Exception as exc:
-            logger.debug("google-genai SDK generate_text failed, trying REST: %s", exc)
+    for attempt_model in ([chosen_model] if chosen_model == FAST_GEMINI_MODEL else [chosen_model, FAST_GEMINI_MODEL]):
+        client = _get_genai_client(api_key)
+        if client is not None:
+            try:
+                kwargs: Dict[str, Any] = {
+                    "model": attempt_model,
+                    "input": prompt_txt,
+                    "generation_config": gen_cfg,
+                    "store": False,
+                }
+                if sys_txt:
+                    kwargs["system_instruction"] = sys_txt
+                interaction = client.interactions.create(**kwargs)
+                txt = (getattr(interaction, "output_text", None) or "").strip()
+                if txt:
+                    return txt
+            except Exception as exc:
+                logger.debug("google-genai SDK generate_text (%s) failed, trying REST/fallback: %s", attempt_model, exc)
 
-    payload: Dict[str, Any] = {
-        "model": chosen_model,
-        "input": prompt_txt,
-        "generation_config": gen_cfg,
-        "store": False,
-    }
-    if sys_txt:
-        payload["system_instruction"] = sys_txt
-    try:
-        res = _create_interaction_rest(api_key, payload, timeout=timeout)
-        return _extract_text_from_rest_interaction(res)
-    except Exception as exc:
-        logger.warning("Gemini REST generate_text failed: %s", exc)
-        return ""
+        payload: Dict[str, Any] = {
+            "model": attempt_model,
+            "input": prompt_txt,
+            "generation_config": gen_cfg,
+            "store": False,
+        }
+        if sys_txt:
+            payload["system_instruction"] = sys_txt
+        try:
+            res = _create_interaction_rest(api_key, payload, timeout=timeout)
+            txt = _extract_text_from_rest_interaction(res)
+            if txt:
+                return txt
+        except Exception as exc:
+            logger.warning("Gemini REST generate_text (%s) failed: %s", attempt_model, exc)
+    return ""
 
 
 def stream_text(
