@@ -291,15 +291,33 @@ def _ingest_psych_emotion(text: str, speaker_role: str = "arjun", preferred_lang
         return None
 
 
+def _resolve_cloud_gemini_key() -> str:
+    for var in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        val = os.getenv(var, "").strip()
+        if val:
+            return val
+    try:
+        key_file = Path.home() / ".paigen" / "gemini_api_key"
+        if key_file.is_file():
+            return key_file.read_text(encoding="utf-8", errors="ignore").strip().splitlines()[0].strip()
+    except Exception:
+        pass
+    return ""
+
+
 def _get_parent_brain_state() -> Dict[str, Any]:
     core_ok = _init_parent_core()
     hb = STORE.get_json("paigen:pc_heartbeat") or {}
+    gem_model = os.getenv("PAIGEN_GEMINI_MODEL", "gemini-4-hydrogen").strip()
+    gem_ok = bool(_resolve_cloud_gemini_key())
     if not core_ok:
         return {
             "parent_core": False,
             "architecture": "relay_lite",
             "pc_online": _is_pc_online(),
             "pc_hostname": hb.get("hostname", "PC Offline"),
+            "gemini_configured": gem_ok,
+            "gemini_model": gem_model,
             "circadian_phase": "Unknown",
             "emotion": {"smoothed_valence": 0.0, "smoothed_arousal": 0.5, "recent_delta": 0.0},
             "drives": {},
@@ -316,6 +334,8 @@ def _get_parent_brain_state() -> Dict[str, Any]:
         "pc_online": _is_pc_online(),
         "pc_hostname": hb.get("hostname", "PC Offline"),
         "pc_active_window": hb.get("active_window", "Cloud Standalone"),
+        "gemini_configured": gem_ok,
+        "gemini_model": gem_model,
         "circadian_phase": phase.phase_name,
         "cognitive_capacity": phase.cognitive_capacity,
         "recommended_tone": phase.recommended_tone,
@@ -363,7 +383,7 @@ def _cloud_llm_reply(query: str) -> Dict[str, Any]:
         except Exception:
             pass
 
-    gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    gemini_key = _resolve_cloud_gemini_key()
     if gemini_key:
         try:
             feed = STORE.get_json("paigen:chat_feed") or []
