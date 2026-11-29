@@ -144,10 +144,12 @@ def _extract_text_from_rest_interaction(data: Dict[str, Any]) -> str:
                 continue
             if item.get("type") == "text" and isinstance(item.get("text"), str):
                 texts.append(item["text"])
-            elif isinstance(item.get("outputs"), list):
-                for sub in item["outputs"]:
-                    if isinstance(sub, dict) and sub.get("type") == "text" and isinstance(sub.get("text"), str):
-                        texts.append(sub["text"])
+            for sub_key in ("content", "outputs"):
+                sub_list = item.get(sub_key)
+                if isinstance(sub_list, list):
+                    for sub in sub_list:
+                        if isinstance(sub, dict) and sub.get("type") == "text" and isinstance(sub.get("text"), str):
+                            texts.append(sub["text"])
     return "\n".join(t.strip() for t in texts if t and t.strip()).strip()
 
 

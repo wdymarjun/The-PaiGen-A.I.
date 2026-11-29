@@ -433,9 +433,10 @@ def _cloud_llm_reply(query: str) -> Dict[str, Any]:
                                     if isinstance(node, dict) and node.get("type") == "text" and node.get("text"):
                                         parts_out.append(node["text"])
                                     elif isinstance(node, dict):
-                                        for sub in (node.get("outputs") or []):
-                                            if isinstance(sub, dict) and sub.get("type") == "text" and sub.get("text"):
-                                                parts_out.append(sub["text"])
+                                        for sub_key in ("content", "outputs"):
+                                            for sub in (node.get(sub_key) or []):
+                                                if isinstance(sub, dict) and sub.get("type") == "text" and sub.get("text"):
+                                                    parts_out.append(sub["text"])
                             txt = "\n".join(parts_out).strip()
                         if txt:
                             if PARENT_CORE_OK and _SQLITE_STORE is not None:
