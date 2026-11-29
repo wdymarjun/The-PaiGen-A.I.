@@ -25,6 +25,8 @@ class TestVercelCloudRelay(unittest.TestCase):
     def setUpClass(cls):
         vercel_api._MEM_KV.clear()
         vercel_api._MEM_QUEUE.clear()
+        cls._gem_patch = patch.object(vercel_api, "_resolve_cloud_gemini_key", return_value="")
+        cls._gem_patch.start()
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), vercel_api.handler)
         cls.port = cls.server.server_port
         cls.base_url = f"http://127.0.0.1:{cls.port}"
@@ -35,6 +37,7 @@ class TestVercelCloudRelay(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        cls._gem_patch.stop()
 
     def test_auth_and_offline_cloud_fallback(self):
         with patch.dict(os.environ, {"PAIGEN_CLOUD_TOKEN": "secret123"}):

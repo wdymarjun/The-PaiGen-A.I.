@@ -75,7 +75,9 @@ def _init_parent_core() -> bool:
 
     if PARENT_CORE_OK:
         return True
-    with _CORE_LOCK:
+    if not _CORE_LOCK.acquire(blocking=False):
+        return PARENT_CORE_OK
+    try:
         if PARENT_CORE_OK:
             return True
         try:
@@ -112,6 +114,8 @@ def _init_parent_core() -> bool:
         except Exception as exc:
             print(f"[WARN] Full PaiGen core disabled (lite relay fallback): {exc}", flush=True)
             return False
+    finally:
+        _CORE_LOCK.release()
 
 
 def _start_parent_core_async():
