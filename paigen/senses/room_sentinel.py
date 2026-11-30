@@ -565,23 +565,40 @@ class RoomSentinel:
             backoff = 1.0
             pending_future = None
             while not cls._stop_event.is_set():
+                url: Any = None
                 try:
                     url = build_rtsp_url(channel=cls._tracker.channel, subtype=1)
                 except ValueError as exc:
-                    with cls._tracker._lock:
-                        cls._tracker._last_error = str(exc)
-                    cls._stop_event.wait(5.0)
-                    continue
+                    cfg = load_cctv_config()
+                    if cfg.get("use_webcam_fallback", True):
+                        url = int(cfg.get("webcam_index", 0))
+                    else:
+                        with cls._tracker._lock:
+                            cls._tracker._last_error = str(exc)
+                        cls._stop_event.wait(5.0)
+                        continue
 
-                cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
-                cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 4000)
-                if not cap.isOpened():
-                    cap.release()
-                    with cls._tracker._lock:
-                        cls._tracker._last_error = f"Waiting for RTSP {redact_rtsp_url(url)} reconnect..."
-                    cls._stop_event.wait(backoff)
-                    backoff = min(8.0, backoff * 2.0)
-                    continue
+                if isinstance(url, int):
+                    cap = cv2.VideoCapture(url)
+                else:
+                    cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+                    cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 4000)
+
+                if cap is None or not cap.isOpened():
+                    if cap:
+                        cap.release()
+                    cfg = load_cctv_config()
+                    if cfg.get("use_webcam_fallback", True) and not isinstance(url, int):
+                        cap = cv2.VideoCapture(int(cfg.get("webcam_index", 0)))
+
+                    if cap is None or not cap.isOpened():
+                        if cap:
+                            cap.release()
+                        with cls._tracker._lock:
+                            cls._tracker._last_error = f"Waiting for camera {redact_rtsp_url(str(url))} reconnect..."
+                        cls._stop_event.wait(backoff)
+                        backoff = min(8.0, backoff * 2.0)
+                        continue
                 backoff = 1.0
                 with cls._tracker._lock:
                     cls._tracker._last_error = ""
@@ -640,16 +657,30 @@ class RoomSentinel:
         frame = cached.copy() if cached is not None else None
         if frame is None:
             try:
-                url = build_rtsp_url(channel=ch, subtype=1)
-                os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
-                cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
-                cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 3500)
-                ok, grabbed = cap.read()
-                cap.release()
-                if ok and grabbed is not None and grabbed.size > 0:
-                    frame = grabbed
+                url: Any = None
+                try:
+                    url = build_rtsp_url(channel=ch, subtype=1)
+                except ValueError:
+                    cfg = load_cctv_config()
+                    if cfg.get("use_webcam_fallback", True):
+                        url = int(cfg.get("webcam_index", 0))
+
+                if isinstance(url, int):
+                    cap = cv2.VideoCapture(url)
+                elif url:
+                    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
+                    cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+                    cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 3500)
+                else:
+                    cap = None
+
+                if cap and cap.isOpened():
+                    ok, grabbed = cap.read()
+                    cap.release()
+                    if ok and grabbed is not None and grabbed.size > 0:
+                        frame = grabbed
             except Exception as exc:
-                logger.debug("RTSP snapshot grab failed: %s", exc)
+                logger.debug("Snapshot grab failed: %s", exc)
                 return None
 
         if frame is None or frame.size == 0:

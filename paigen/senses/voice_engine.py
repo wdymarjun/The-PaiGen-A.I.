@@ -325,20 +325,32 @@ class VoiceEngine:
         self,
         text: str,
         on_start: Optional[Callable[[], None]] = None,
-        on_end: Optional[Callable[[], None]] = None
+        on_end: Optional[Callable[[], None]] = None,
+        blocking: bool = True,
+        **kwargs: Any,
     ):
         """
         Speaks the given text out loud through the default audio device (CH
         Bluetooth or any Windows audio sink).
 
-        Flow:
-          • Cleans text via clean_text_for_speech()
-          • Splits into short natural-language chunks
-          • Synthesises each chunk separately via gTTS (cached in RAM)
-          • Plays chunks back-to-back with a 70 ms inter-chunk gap so the
-            Bluetooth A2DP codec buffer never under-runs → smooth, unbroken speech
-          • Falls back to pyttsx3 SAPI5 (offline) if gTTS / pygame unavailable
+        If blocking=False, executes asynchronously in a daemon thread.
         """
+        if not blocking:
+            threading.Thread(
+                target=self._speak_internal,
+                args=(text, on_start, on_end),
+                daemon=True,
+            ).start()
+            return
+
+        self._speak_internal(text, on_start, on_end)
+
+    def _speak_internal(
+        self,
+        text: str,
+        on_start: Optional[Callable[[], None]] = None,
+        on_end: Optional[Callable[[], None]] = None,
+    ):
         clean = clean_text_for_speech(text)
         if not clean:
             return
