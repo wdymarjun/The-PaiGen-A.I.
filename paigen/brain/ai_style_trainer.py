@@ -47,6 +47,8 @@ import urllib.request
 import webbrowser
 import xml.etree.ElementTree as ET
 import zlib
+from concurrent.futures import ThreadPoolExecutor
+from difflib import SequenceMatcher
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("paigen.style_studio")
@@ -56,6 +58,7 @@ CHATML_PATH = ROOT_DIR / "training" / "paigen_chatml_dataset.jsonl"
 STYLE_LOG_PATH = ROOT_DIR / "training" / "paigen_style_distilled.jsonl"
 STAGING_PATH = ROOT_DIR / "data" / "staging_candidates.jsonl"
 DPO_PATH = ROOT_DIR / "data" / "dpo_pairs.jsonl"
+DPO_UNPAIRED_PATH = ROOT_DIR / "data" / "dpo_unpaired_queue.jsonl"
 HOVER_TELEMETRY_PATH = ROOT_DIR / "data" / "hover_telemetry.json"
 STUDY_REPORT_PATH = ROOT_DIR / "data" / "style_study_report.json"
 DIRECTIVES_PATH = ROOT_DIR / "data" / "learned_style_directives.json"
@@ -86,12 +89,13 @@ PRIVACY_WINDOW_BLOCKLIST = (
     "upi", "authenticator", "settings - passwords", "password", "keychain",
 )
 
-SECRET_PATTERNS = (
+STRICT_SECRET_PATTERNS = (
     re.compile(r"(?i)(api[_-]?key|token|secret|password|passwd|bearer)\s*[:=]\s*['\"]?[\w\-\.]{8,}['\"]?"),
     re.compile(r"\b(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z\-_]{35}|AQ\.[0-9A-Za-z\-_]{30,})\b"),
-    re.compile(r"\b(?:\d[ -]*?){13,16}\b"),
-    re.compile(r"\b\d{6}\b"),
 )
+CONTEXTUAL_OTP_RE = re.compile(r"(?i)(\b(?:otp|pin|passcode|verification\s*code|cvv)\b[^\d]{0,16})\b\d{4,8}\b")
+CARD_CANDIDATE_RE = re.compile(r"\b(?:\d[ -]?){13,19}\b")
+_FILE_IO_LOCK = threading.RLock()
 
 SYNTHESIS_SCHEMA: Dict[str, Any] = {
     "type": "object",
@@ -150,40 +154,91 @@ def is_private_window(title: str) -> bool:
     return any(blocked in low for blocked in PRIVACY_WINDOW_BLOCKLIST)
 
 
-def scrub_sensitive_text(text: str) -> str:
-    """Redacts API keys, bearer tokens, card numbers, passwords, and 6-digit OTPs."""
+def _passes_luhn(digits: str) -> bool:
+    nums = [int(c) for c in digits if c.isdigit()]
+    if not (13 <= len(nums) <= 19):
+        return False
+    total = 0
+    for idx, val in enumerate(reversed(nums)):
+        if idx % 2 == 1:
+            val *= 2
+            if val > 9:
+                val -= 9
+        total += val
+    return (total % 10) == 0
+
+
+def scrub_sensitive_text(text: str, include_contextual_otp: bool = True) -> str:
+    """Redacts real keys, Luhn-verified card numbers, and contextual OTPs without mangling arXiv IDs."""
     clean = text or ""
-    for pat in SECRET_PATTERNS:
+    for pat in STRICT_SECRET_PATTERNS:
         clean = pat.sub("[REDACTED]", clean)
+    clean = CARD_CANDIDATE_RE.sub(
+        lambda m: "[REDACTED]" if _passes_luhn(m.group(0)) else m.group(0),
+        clean,
+    )
+    if include_contextual_otp:
+        clean = CONTEXTUAL_OTP_RE.sub(r"\1[REDACTED]", clean)
     return clean
 
 
-def atomic_write_json(path: Path, payload: Any) -> None:
-    """Writes JSON atomically via temp file + fsync + os.replace to prevent corruption."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, ensure_ascii=False, indent=2)
-            fh.flush()
-            try:
-                os.fsync(fh.fileno())
-            except OSError:
-                pass
-        os.replace(tmp_name, path)
-    except Exception:
-        if os.path.exists(tmp_name):
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-        raise
+def atomic_write_json(path: Path, payload: Any, retries: int = 5) -> None:
+    """Thread-safe atomic JSON write with Windows transient-lock retry backoff."""
+    with _FILE_IO_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=2)
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+            for attempt in range(retries):
+                try:
+                    os.replace(tmp_name, path)
+                    return
+                except PermissionError:
+                    if attempt == retries - 1:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
+        except Exception:
+            if os.path.exists(tmp_name):
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+            raise
 
 
 def _append_jsonl(path: Path, record: Dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    with _FILE_IO_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def append_chatml_dedup(path: Path, messages: List[Dict[str, str]]) -> bool:
+    """Thread-safe ChatML append that skips exact duplicate user prompts."""
+    if len(messages) < 2:
+        return False
+    target_prompt = messages[1].get("content", "").strip()
+    with _FILE_IO_LOCK:
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    existing = json.loads(line).get("messages", [])
+                    if len(existing) >= 2 and existing[1].get("content", "").strip() == target_prompt:
+                        return False
+                except Exception:
+                    continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"messages": messages}, ensure_ascii=False) + "\n")
+        return True
 
 
 def get_windows_idle_seconds() -> float:
@@ -245,20 +300,54 @@ def _get_gpu_health() -> Tuple[int, int]:
 
 
 def is_qlora_running(pid_file: Path) -> Optional[int]:
-    """Safely verifies if a recorded PID is still a live `train_lora.py` process via psutil."""
+    """Verifies whether recorded PID is still running train_lora.py with a Windows tasklist fallback."""
     if not pid_file.exists():
         return None
     try:
         pid = int(pid_file.read_text(encoding="utf-8").strip())
+    except Exception:
+        pid_file.unlink(missing_ok=True)
+        return None
+
+    try:
         import psutil
         if psutil.pid_exists(pid):
             proc = psutil.Process(pid)
             if proc.is_running() and "train_lora.py" in " ".join(proc.cmdline()):
                 return pid
+        pid_file.unlink(missing_ok=True)
+        return None
+    except ImportError:
+        if sys.platform == "win32":
+            try:
+                out = subprocess.check_output(
+                    ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                    text=True,
+                    timeout=4,
+                )
+                if f'"{pid}"' in out and "python" in out.lower():
+                    return pid
+                pid_file.unlink(missing_ok=True)
+                return None
+            except Exception as exc:
+                logger.debug("tasklist PID check failed for %s: %s", pid, exc)
+                return pid
+        return pid
     except Exception as exc:
-        logger.debug("PID lock check cleanup for %s: %s", pid_file, exc)
-    pid_file.unlink(missing_ok=True)
-    return None
+        logger.debug("PID verification error for %s: %s", pid, exc)
+        return pid
+
+
+def spawn_qlora_process(cmd: List[str], root_dir: Path, pid_file: Path) -> int:
+    """Launches QLoRA without leaking the log file handle in the parent process."""
+    log_path = root_dir / "logs" / "qlora_auto.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "a", encoding="utf-8") as log_fh:
+        proc = subprocess.Popen(cmd, cwd=str(root_dir), stdout=log_fh, stderr=subprocess.STDOUT)
+    atomic_write_json(pid_file.with_suffix(".meta.json"), {"pid": proc.pid, "started_at": time.time()})
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    pid_file.write_text(str(proc.pid), encoding="utf-8")
+    return proc.pid
 
 
 def unload_ollama_model(model_name: str, ollama_url: str) -> None:
@@ -276,16 +365,24 @@ def unload_ollama_model(model_name: str, ollama_url: str) -> None:
 
 
 def evolve_modelfile_safely(root_dir: Path, rules: List[str], target_model: str) -> str:
-    """CRLF-safe, marker-bounded, candidate-staged Modelfile evolution."""
+    """Sanitizes triple-quotes, builds candidate, runs a live smoke test, promotes, and cleans up."""
     mf_path = root_dir / "Modelfile.paigen"
     if not mf_path.exists() or not rules:
+        return "skipped_no_rules"
+
+    def _sanitize_rule(r: str) -> str:
+        clean = scrub_sensitive_text(r).replace('"""', "'").replace("\r", " ").replace("\n", " ")
+        return re.sub(r"\s+", " ", clean).strip()[:160]
+
+    safe_rules = [_sanitize_rule(r) for r in rules[-8:] if _sanitize_rule(r)]
+    if not safe_rules:
         return "skipped_no_rules"
 
     mf_txt = mf_path.read_text(encoding="utf-8").replace("\r\n", "\n")
     block = (
         "\n\n# <<< PAIGEN_EVOLVED_START >>>\n"
         "=== [05] SELF-EVOLVED AUTONOMOUS LEARNING PRINCIPLES ===\n"
-        + "\n".join(f"- {scrub_sensitive_text(r)}" for r in rules[-8:])
+        + "\n".join(f"- {r}" for r in safe_rules)
         + "\n# <<< PAIGEN_EVOLVED_END >>>"
     )
 
@@ -307,6 +404,7 @@ def evolve_modelfile_safely(root_dir: Path, rules: List[str], target_model: str)
     out_mf.write_text(evolved, encoding="utf-8", newline="\n")
 
     candidate_tag = f"{target_model}-candidate"
+    ollama_url = os.getenv("PAIGEN_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
     try:
         proc = subprocess.run(
             ["ollama", "create", candidate_tag, "-f", str(out_mf)],
@@ -319,6 +417,24 @@ def evolve_modelfile_safely(root_dir: Path, rules: List[str], target_model: str)
             logger.error("Candidate Modelfile build failed: %s", proc.stderr.strip())
             return f"ollama_err:{proc.returncode}"
 
+        smoke_payload = {
+            "model": candidate_tag,
+            "stream": False,
+            "keep_alive": 0,
+            "messages": [{"role": "user", "content": "Reply with OK only."}],
+            "options": {"num_predict": 12, "temperature": 0.0},
+        }
+        req = urllib.request.Request(
+            f"{ollama_url}/api/chat",
+            data=json.dumps(smoke_payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            reply = json.loads(resp.read().decode("utf-8")).get("message", {}).get("content", "").strip()
+        if not reply:
+            return "candidate_smoke_test_empty"
+
         promote = subprocess.run(
             ["ollama", "cp", candidate_tag, target_model],
             capture_output=True,
@@ -329,6 +445,11 @@ def evolve_modelfile_safely(root_dir: Path, rules: List[str], target_model: str)
     except Exception as exc:
         logger.warning("Modelfile evolution skipped: %s", exc)
         return f"ollama_skip:{exc}"
+    finally:
+        try:
+            subprocess.run(["ollama", "rm", candidate_tag], capture_output=True, text=True, timeout=10)
+        except Exception:
+            pass
 
 
 # ─── 2. Geometry, Scoring, Grounding Verification & Semantic Deduplication ────
@@ -358,18 +479,71 @@ def _bezier_trajectory(
     return pts
 
 
+_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
+    "into", "have", "has", "not", "can", "will", "using", "used", "when", "which",
+})
+
+_FILE_CONCEPT_HINTS = {
+    "sqlite": "SQLite WAL checkpointing, reader isolation, and write amplification",
+    "lora": "QLoRA NF4 quantization noise vs merged GGUF precision retention",
+    "remote": "Low-latency binary WebSocket frame streaming and adaptive JPEG throttling",
+    "desktop": "Windows UI Automation accessibility trees vs vision-language GUI grounding",
+    "sentinel": "RTSP doorway tripwire tracking and illumination-invariant motion gating",
+    "style_trainer": "Preventing LLM model collapse with grounded DPO and preference filtering",
+    "gateway": "Local LAN WebSocket bearer-token hardening and CSRF mitigation",
+    "multimodal": "Multimodal audio-visual affect fusion and EMA emotion tracking",
+    "cognitive": "Local LLM context budgeting, streaming generators, and RAG grounding",
+}
+
+
+def _content_tokens(text: str) -> List[str]:
+    return [t for t in re.findall(r"[a-z0-9]{3,}", (text or "").lower()) if t not in _STOPWORDS]
+
+
+def _map_changed_file_to_concept(filepath: str) -> Optional[str]:
+    low = (filepath or "").lower()
+    for key, concept in _FILE_CONCEPT_HINTS.items():
+        if key in low:
+            return concept
+    return None
+
+
 def verify_evidence_grounding(quotes: List[str], source_context: str) -> float:
-    """Checks what fraction of cited quotes actually match retrieved live evidence tokens (>=0.65 overlap)."""
+    """
+    Verifies each quote against individual source spans using stopword-filtered
+    bigram overlap + contiguous SequenceMatcher ratio (prevents scattered-word gaming).
+    """
     if not quotes or not source_context:
         return 0.0
-    src_tokens = set(re.findall(r"[a-z0-9]{3,}", source_context.lower()))
-    if not src_tokens:
+    spans = [s.strip().lower() for s in re.split(r"[\n\.!?]+", source_context) if len(s.strip()) >= 20]
+    if not spans:
         return 0.0
 
     matched = 0
     for q in quotes:
-        q_tokens = set(re.findall(r"[a-z0-9]{3,}", str(q).lower()))
-        if len(q_tokens) >= 3 and (len(q_tokens & src_tokens) / float(len(q_tokens))) >= 0.65:
+        q_clean = re.sub(r"\s+", " ", str(q or "").lower()).strip(" \"'")
+        q_toks = _content_tokens(q_clean)
+        if len(q_toks) < 3:
+            continue
+        q_bigrams = set(zip(q_toks, q_toks[1:]))
+
+        quote_ok = False
+        for sp in spans:
+            if q_clean in sp:
+                quote_ok = True
+                break
+            sp_toks = _content_tokens(sp)
+            if not sp_toks:
+                continue
+            tok_overlap = len(set(q_toks) & set(sp_toks)) / float(len(set(q_toks)))
+            sp_bigrams = set(zip(sp_toks, sp_toks[1:]))
+            bigram_overlap = (len(q_bigrams & sp_bigrams) / float(len(q_bigrams))) if q_bigrams else 0.0
+            seq_ratio = SequenceMatcher(None, q_clean, sp).ratio()
+            if (tok_overlap >= 0.72 and bigram_overlap >= 0.45) or seq_ratio >= 0.68:
+                quote_ok = True
+                break
+        if quote_ok:
             matched += 1
     return round(matched / float(len(quotes)), 3)
 
@@ -535,7 +709,12 @@ def _sense_workspace_intent() -> List[str]:
         if diff_stat:
             files = [ln.split("|")[0].strip() for ln in diff_stat.splitlines() if "|" in ln]
             if files:
-                topics.append(f"Architecture and failure-mode hardening for {files[0]}")
+                concept = _map_changed_file_to_concept(files[0])
+                if concept:
+                    topics.append(concept)
+                else:
+                    stem = Path(files[0]).stem.replace("_", " ")
+                    topics.append(f"Architecture and failure-mode hardening for {stem}")
     except Exception as exc:
         logger.debug("Git workspace intent skipped: %s", exc)
 
@@ -638,11 +817,11 @@ def _discover_laptop_context(
 
 
 def _fetch_arxiv_abstracts(query: str, max_results: int = 2) -> str:
-    """Fetches canonical research abstracts from arXiv Atom API."""
+    """Fetches canonical research abstracts over HTTPS from arXiv Atom API."""
     try:
         q = urllib.parse.quote(f"all:{query[:100]}")
-        url = f"http://export.arxiv.org/api/query?search_query={q}&start=0&max_results={max_results}"
-        req = urllib.request.Request(url, headers={"User-Agent": "PaiGenAI/5.6"})
+        url = f"https://export.arxiv.org/api/query?search_query={q}&start=0&max_results={max_results}"
+        req = urllib.request.Request(url, headers={"User-Agent": "PaiGenAI/5.7"})
         with urllib.request.urlopen(req, timeout=5) as resp:
             xml_text = resp.read().decode("utf-8", errors="ignore")
         root = ET.fromstring(xml_text)
@@ -664,7 +843,7 @@ def _fetch_github_readmes(query: str, max_results: int = 1) -> str:
     try:
         q = urllib.parse.quote(query[:80])
         url = f"https://api.github.com/search/repositories?q={q}&sort=stars&per_page={max_results}"
-        req = urllib.request.Request(url, headers={"User-Agent": "PaiGenAI/5.6", "Accept": "application/vnd.github+json"})
+        req = urllib.request.Request(url, headers={"User-Agent": "PaiGenAI/5.7", "Accept": "application/vnd.github+json"})
         with urllib.request.urlopen(req, timeout=5) as resp:
             items = json.loads(resp.read().decode("utf-8")).get("items", [])
         out = []
@@ -680,32 +859,44 @@ def _fetch_github_readmes(query: str, max_results: int = 1) -> str:
 
 
 def _fetch_grounded_sources(topic: str, laptop_ctx: Optional[Dict[str, Any]] = None) -> str:
-    """Combines arXiv, Wikipedia, GitHub docs, DuckDuckGo web search, and scrubbed screen notes."""
-    chunks: List[str] = []
-    try:
-        from paigen.brain.autolearner import web_search, wiki_fetch
+    """Fetches Wikipedia, Web, HTTPS arXiv, and GitHub concurrently (~2-3s total instead of 15s+)."""
+    def _wiki() -> str:
+        from paigen.brain.autolearner import wiki_fetch
         w = wiki_fetch(topic, sentences=3)
-        if w and not w.startswith("Wikipedia lookup error") and not w.startswith("No topic"):
-            chunks.append(f"[WIKIPEDIA]: {w[:450]}")
+        return f"[WIKIPEDIA]: {w[:450]}" if w and not w.startswith(("Wikipedia lookup error", "No topic")) else ""
+
+    def _web() -> str:
+        from paigen.brain.autolearner import web_search
         ws = web_search(topic, max_results=3)
-        if ws and "No live web results" not in ws:
-            chunks.append(f"[WEB SEARCH]: {ws[:650]}")
-    except Exception as exc:
-        logger.debug("Web/Wiki source fetch skipped: %s", exc)
+        return f"[WEB SEARCH]: {ws[:650]}" if ws and "No live web results" not in ws else ""
 
-    arx = _fetch_arxiv_abstracts(topic, max_results=2)
-    if arx:
-        chunks.append(f"[ARXIV]: {arx[:550]}")
+    def _arxiv() -> str:
+        arx = _fetch_arxiv_abstracts(topic, max_results=2)
+        return f"[ARXIV]: {arx[:550]}" if arx else ""
 
-    gh = _fetch_github_readmes(topic, max_results=1)
-    if gh:
-        chunks.append(f"[GITHUB]: {gh[:300]}")
+    def _gh() -> str:
+        gh = _fetch_github_readmes(topic, max_results=1)
+        return f"[GITHUB]: {gh[:300]}" if gh else ""
+
+    chunks: List[str] = []
+    pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="paigen-src")
+    futs = [pool.submit(fn) for fn in (_wiki, _web, _arxiv, _gh)]
+    try:
+        for fut in futs:
+            try:
+                val = fut.result(timeout=6.0)
+                if val:
+                    chunks.append(val)
+            except Exception as exc:
+                logger.debug("Parallel source fetch skipped: %s", exc)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
     scr = (laptop_ctx or {}).get("screen_summary", "")
     if scr:
-        chunks.append(f"[SCREEN]: {scr[:320]}")
+        chunks.append(f"[SCREEN]: {scrub_sensitive_text(scr[:320], include_contextual_otp=True)}")
 
-    return scrub_sensitive_text("\n".join(chunks))
+    return scrub_sensitive_text("\n".join(chunks), include_contextual_otp=False)
 
 
 def query_structured_synthesis(
@@ -893,6 +1084,7 @@ class AutonomousStyleStudio:
     _hover_thread: Optional[threading.Thread] = None
     _stop_event = threading.Event()
     _hover_active = False
+    _last_physical_user_input_ts: float = 0.0
     _hover_state: Dict[str, Any] = {
         "active": False,
         "mode": "autonomous",
@@ -965,10 +1157,11 @@ class AutonomousStyleStudio:
         grounding_score: float,
         confidence: float,
         source: str = "autonomous_study",
+        retrieved_context: str = "",
     ) -> str:
         """
         Quarantines grounded candidates into `staging_candidates.jsonl` (promoting to ChatML only
-        when high verification criteria pass), and records rejected outputs as DPO preference pairs.
+        when high verification criteria pass), and repairs or queues rejected outputs for DPO alignment.
         """
         clean_topic = scrub_sensitive_text(topic)
         clean_ans = scrub_sensitive_text(candidate_text)
@@ -986,7 +1179,6 @@ class AutonomousStyleStudio:
                 "rubric_score": rubric.get("score", 0.0),
                 "promoted": False,
             }
-            # Auto-promote only when strong grounding + high confidence both hold
             if grounding_score >= 0.75 and confidence >= 0.75:
                 stage_rec["promoted"] = True
                 try:
@@ -995,35 +1187,68 @@ class AutonomousStyleStudio:
                     log_training_sample(user_prompt, clean_ans)
                 except Exception as exc:
                     logger.debug("RAG/Queue commit skipped: %s", exc)
-                _append_jsonl(
+                append_chatml_dedup(
                     CHATML_PATH,
-                    {
-                        "messages": [
-                            {
-                                "role": "system",
-                                "content": "You are PaiGen AI fusing Claude edge-case rigor, Gemini grounded verification, and ChatGPT clarity.",
-                            },
-                            {"role": "user", "content": user_prompt},
-                            {"role": "assistant", "content": clean_ans},
-                        ]
-                    },
+                    [
+                        {
+                            "role": "system",
+                            "content": "You are PaiGen AI fusing Claude edge-case rigor, Gemini grounded verification, and ChatGPT clarity.",
+                        },
+                        {"role": "user", "content": user_prompt},
+                        {"role": "assistant", "content": clean_ans},
+                    ],
                 )
             _append_jsonl(STAGING_PATH, stage_rec)
             return "promoted" if stage_rec["promoted"] else "staged"
 
-        # Rejected / ungrounded output -> record negative signal for DPO alignment instead of SFT collapse
-        _append_jsonl(
-            DPO_PATH,
-            {
-                "timestamp": time.time(),
-                "topic": clean_topic,
-                "prompt": user_prompt,
-                "rejected": clean_ans,
-                "grounding_score": grounding_score,
-                "confidence": confidence,
-                "reason": "insufficient_source_grounding_or_low_confidence",
-            },
-        )
+        # Rejected / ungrounded output -> attempt single teacher repair for true {prompt, chosen, rejected} pair
+        chosen_ans = ""
+        if retrieved_context:
+            try:
+                from paigen.brain import gemini_provider
+                if gemini_provider.is_configured():
+                    repaired = gemini_provider.generate_json(
+                        prompt=f"Topic: {clean_topic}\n\nRetrieved Evidence:\n{retrieved_context[:3200]}",
+                        schema=SYNTHESIS_SCHEMA,
+                        system_instruction=(
+                            "Synthesize technical findings strictly grounded in Retrieved Evidence with "
+                            "verbatim 8-20 word quotes in evidence_quotes."
+                        ),
+                        timeout=20.0,
+                    )
+                    if isinstance(repaired, dict):
+                        rep_g = verify_evidence_grounding(repaired.get("evidence_quotes", []), retrieved_context)
+                        if rep_g >= 0.70:
+                            chosen_ans = cls._format_structured_answer(repaired)
+            except Exception as exc:
+                logger.debug("DPO teacher repair skipped: %s", exc)
+
+        if chosen_ans:
+            _append_jsonl(
+                DPO_PATH,
+                {
+                    "timestamp": time.time(),
+                    "topic": clean_topic,
+                    "prompt": user_prompt,
+                    "chosen": chosen_ans,
+                    "rejected": clean_ans,
+                    "grounding_score": grounding_score,
+                    "confidence": confidence,
+                },
+            )
+        else:
+            _append_jsonl(
+                DPO_UNPAIRED_PATH,
+                {
+                    "timestamp": time.time(),
+                    "topic": clean_topic,
+                    "prompt": user_prompt,
+                    "rejected": clean_ans,
+                    "grounding_score": grounding_score,
+                    "confidence": confidence,
+                    "reason": "insufficient_source_grounding_or_low_confidence",
+                },
+            )
         return "dpo_rejected"
 
     @staticmethod
@@ -1078,7 +1303,6 @@ class AutonomousStyleStudio:
         laptop_ctx: Optional[Dict[str, Any]] = None,
         use_live_llm: bool = True,
         open_browser_search: bool = False,
-        allow_browser_typing: bool = False,
     ) -> Dict[str, Any]:
         """Single-pass grounded synthesis across arXiv, GitHub, Wikipedia, Web, and safe workspace."""
         ctx_obj = laptop_ctx or _discover_laptop_context(enable_vision=False)
@@ -1125,6 +1349,7 @@ class AutonomousStyleStudio:
             rubric=rubric,
             grounding_score=g_score,
             confidence=conf,
+            retrieved_context=retrieved_context,
         )
         return {
             "topic": topic,
@@ -1235,66 +1460,58 @@ class AutonomousStyleStudio:
         - Logs to `logs/qlora_auto.log` instead of discarding errors
         """
         pid_file = ROOT_DIR / "data" / "qlora_training.pid"
-        running_pid = is_qlora_running(pid_file)
-        if running_pid:
-            return f"qlora_already_running:{running_pid}"
+        with _FILE_IO_LOCK:
+            running_pid = is_qlora_running(pid_file)
+            if running_pid:
+                return f"qlora_already_running:{running_pid}"
 
-        adapter_init = ROOT_DIR / "output" / "paigen-7b-lora-final" / "checkpoint-40"
-        train_script = ROOT_DIR / "training" / "train_lora.py"
-        if not train_script.exists() or not adapter_init.exists():
-            return "base_checkpoint_not_found"
+            if not bypass_idle_check:
+                idle_sec = get_windows_idle_seconds()
+                # Also honor physical user drift tracked by Auto-Hover if more recent
+                with cls._state_lock:
+                    phys_ts = cls._last_physical_user_input_ts
+                if phys_ts > 0:
+                    idle_sec = min(idle_sec, max(0.0, time.time() - phys_ts))
+                if idle_sec < 900.0:
+                    return f"deferred_user_active:{int(idle_sec)}s_idle"
+                if not is_on_ac_power():
+                    return "deferred_battery_power"
 
-        import importlib.util
-        if not (importlib.util.find_spec("torch") and importlib.util.find_spec("peft")):
-            return "training_deps_unavailable"
+            last_qlora_ts = 0.0
+            try:
+                if UPGRADE_STATE_PATH.exists():
+                    last_qlora_ts = float(json.loads(UPGRADE_STATE_PATH.read_text(encoding="utf-8")).get("last_qlora_at", 0.0))
+            except Exception as exc:
+                logger.debug("Last QLoRA timestamp lookup skipped: %s", exc)
 
-        if not bypass_idle_check:
-            idle_sec = get_windows_idle_seconds()
-            if idle_sec < 900.0:
-                return f"deferred_user_active:{int(idle_sec)}s_idle"
-            if not is_on_ac_power():
-                return "deferred_battery_power"
+            new_samples = cls._count_promoted_since(last_qlora_ts)
+            if new_samples < min_new_samples:
+                return f"deferred_insufficient_verified_samples:{new_samples}/{min_new_samples}"
 
-        last_qlora_ts = 0.0
-        try:
-            if UPGRADE_STATE_PATH.exists():
-                last_qlora_ts = float(json.loads(UPGRADE_STATE_PATH.read_text(encoding="utf-8")).get("last_qlora_at", 0.0))
-        except Exception as exc:
-            logger.debug("Last QLoRA timestamp lookup skipped: %s", exc)
+            ollama_url = os.getenv("PAIGEN_OLLAMA_URL", "http://127.0.0.1:11434")
+            unload_ollama_model(os.getenv("PAIGEN_CHAT_MODEL", "paigen-ai"), ollama_url)
+            unload_ollama_model(os.getenv("PAIGEN_VISION_MODEL", "qwen2.5vl:3b"), ollama_url)
 
-        new_samples = cls._count_promoted_since(last_qlora_ts)
-        if new_samples < min_new_samples:
-            return f"deferred_insufficient_verified_samples:{new_samples}/{min_new_samples}"
+            free_mib, temp_c = _get_gpu_health()
+            if temp_c >= 72:
+                return f"deferred_thermal:{temp_c}C"
+            if free_mib > 0 and free_mib < 5500:
+                return f"deferred_low_vram:{free_mib}MiB"
 
-        ollama_url = os.getenv("PAIGEN_OLLAMA_URL", "http://127.0.0.1:11434")
-        unload_ollama_model(os.getenv("PAIGEN_CHAT_MODEL", "paigen-ai"), ollama_url)
-        unload_ollama_model(os.getenv("PAIGEN_VISION_MODEL", "qwen2.5vl:3b"), ollama_url)
-
-        free_mib, temp_c = _get_gpu_health()
-        if temp_c >= 72:
-            return f"deferred_thermal:{temp_c}C"
-        if free_mib > 0 and free_mib < 5500:
-            return f"deferred_low_vram:{free_mib}MiB"
-
-        try:
-            log_path = ROOT_DIR / "logs" / "qlora_auto.log"
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            log_fh = open(log_path, "a", encoding="utf-8")
-            cmd = [
-                sys.executable, str(train_script),
-                "--dataset", str(CHATML_PATH),
-                "--adapter-init", str(adapter_init),
-                "--output", str(ROOT_DIR / "output" / "paigen-7b-lora-auto"),
-                "--steps", "16",
-                "--lr", "5e-5",
-            ]
-            proc = subprocess.Popen(cmd, cwd=str(ROOT_DIR), stdout=log_fh, stderr=subprocess.STDOUT)
-            pid_file.parent.mkdir(parents=True, exist_ok=True)
-            pid_file.write_text(str(proc.pid), encoding="utf-8")
-            return f"background_qlora_started:{proc.pid}"
-        except Exception as exc:
-            logger.error("Failed launching QLoRA background job: %s", exc)
-            return f"error:{exc}"
+            try:
+                cmd = [
+                    sys.executable, str(train_script),
+                    "--dataset", str(CHATML_PATH),
+                    "--adapter-init", str(adapter_init),
+                    "--output", str(ROOT_DIR / "output" / "paigen-7b-lora-auto"),
+                    "--steps", "16",
+                    "--lr", "5e-5",
+                ]
+                pid = spawn_qlora_process(cmd, ROOT_DIR, pid_file)
+                return f"background_qlora_started:{pid}"
+            except Exception as exc:
+                logger.error("Failed launching QLoRA background job: %s", exc)
+                return f"error:{exc}"
 
     @classmethod
     def self_upgrade_llm(
@@ -1354,17 +1571,19 @@ class AutonomousStyleStudio:
         mode: str = "autonomous",
         enable_vision: bool = True,
         auto_explore: bool = True,
-        allow_browser_typing: bool = False,
         auto_upgrade: bool = True,
+        move_cursor: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """
-        Thread-safe workspace-aware Auto-Hover (`open_portals=False, allow_browser_typing=False` by default):
+        Thread-safe workspace-aware Auto-Hover (`open_portals=False` by default):
+        - Headless (`move_cursor=False`) by default in `autonomous`/`research` modes so background
+          research never resets Windows `GetLastInputInfo()` and never blocks QLoRA idle gating.
         - Zero-VRAM UIA + CRC32 pixel diff + `git diff` sensing before VLM.
-        - VRAM Phase Scheduler unloads VLM prior to 7B structured JSON synthesis.
         - Catches `FailSafeException` cleanly as manual pause; joins thread cleanly on stop.
         """
         norm_mode = mode if mode in ("autonomous", "research", "inspect", "focus_guard") else "autonomous"
         explore_enabled = bool(auto_explore or norm_mode in ("autonomous", "research"))
+        cursor_enabled = (norm_mode in ("inspect", "focus_guard")) if move_cursor is None else bool(move_cursor)
 
         with cls._state_lock:
             if cls._hover_active and cls._hover_thread and cls._hover_thread.is_alive():
@@ -1376,6 +1595,7 @@ class AutonomousStyleStudio:
             cls._hover_state.update({
                 "active": True,
                 "mode": norm_mode,
+                "move_cursor": cursor_enabled,
                 "active_window": laptop_ctx["active_window"],
                 "laptop_category": laptop_ctx["category"],
                 "open_apps": laptop_ctx["open_apps"],
@@ -1414,6 +1634,7 @@ class AutonomousStyleStudio:
                     cur_pos = pyautogui.position()
                     if math.hypot(cur_pos[0] - expected_pos[0], cur_pos[1] - expected_pos[1]) > 32:
                         with cls._state_lock:
+                            cls._last_physical_user_input_ts = time.time()
                             cls._hover_state["yielded_to_user"] = True
                             cls._hover_state["current_waypoint"] = "User Manual Control"
                         cls._persist_hover_state()
@@ -1436,33 +1657,38 @@ class AutonomousStyleStudio:
                             break
                         with cls._state_lock:
                             cls._hover_state["current_waypoint"] = wp["label"]
-                        start_pt = pyautogui.position()
-                        target_pt = (
-                            max(20, min(sw - 20, wp["x"] + rng.randint(-14, 14))),
-                            max(20, min(sh - 20, wp["y"] + rng.randint(-10, 10))),
-                        )
-                        curve = _bezier_trajectory(start_pt, target_pt, steps=18, rng=rng)
                         user_interrupted = False
-                        prev_step = start_pt
-                        for sx, sy in curve:
-                            if cls._stop_event.is_set():
+                        if cursor_enabled:
+                            start_pt = pyautogui.position()
+                            target_pt = (
+                                max(20, min(sw - 20, wp["x"] + rng.randint(-14, 14))),
+                                max(20, min(sh - 20, wp["y"] + rng.randint(-10, 10))),
+                            )
+                            curve = _bezier_trajectory(start_pt, target_pt, steps=18, rng=rng)
+                            prev_step = start_pt
+                            for sx, sy in curve:
+                                if cls._stop_event.is_set():
+                                    break
+                                now_p = pyautogui.position()
+                                if math.hypot(now_p[0] - prev_step[0], now_p[1] - prev_step[1]) > 36:
+                                    user_interrupted = True
+                                    break
+                                try:
+                                    pyautogui.moveTo(sx, sy)
+                                except pyautogui.FailSafeException:
+                                    logger.info("FailSafe corner triggered; yielding cleanly to user for 5s.")
+                                    user_interrupted = True
+                                    break
+                                prev_step = (sx, sy)
+                                time.sleep(0.014)
+                            expected_pos = pyautogui.position()
+                        else:
+                            if cls._stop_event.wait(0.25):
                                 break
-                            now_p = pyautogui.position()
-                            if math.hypot(now_p[0] - prev_step[0], now_p[1] - prev_step[1]) > 36:
-                                user_interrupted = True
-                                break
-                            try:
-                                pyautogui.moveTo(sx, sy)
-                            except pyautogui.FailSafeException:
-                                logger.info("FailSafe corner triggered; yielding cleanly to user for 5s.")
-                                user_interrupted = True
-                                break
-                            prev_step = (sx, sy)
-                            time.sleep(0.014)
 
-                        expected_pos = pyautogui.position()
                         if user_interrupted:
                             with cls._state_lock:
+                                cls._last_physical_user_input_ts = time.time()
                                 cls._hover_state["yielded_to_user"] = True
                                 cls._hover_state["current_waypoint"] = "Yielded to User"
                             cls._persist_hover_state()
@@ -1504,7 +1730,6 @@ class AutonomousStyleStudio:
                                 laptop_ctx=ctx_now,
                                 use_live_llm=True,
                                 open_browser_search=False,
-                                allow_browser_typing=allow_browser_typing,
                             )
                             outcome = learn_res.get("outcome")
                             with cls._state_lock:
@@ -1691,31 +1916,21 @@ class AutonomousStyleStudio:
         laptop_ctx = _discover_laptop_context(enable_vision=enable_screen_context)
 
         STYLE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        existing_user_prompts = set()
-        if CHATML_PATH.exists():
-            for line in CHATML_PATH.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    try:
-                        msgs = json.loads(line).get("messages", [])
-                        if len(msgs) >= 2:
-                            existing_user_prompts.add(msgs[1].get("content", ""))
-                    except Exception:
-                        pass
-
         added = 0
         staged_count = 0
         dpo_count = 0
         rubric_scores: List[float] = []
+        live_cand_scores: List[float] = []
         live_synthesized = 0
         learned_rules: List[str] = []
         studied_topics: List[str] = []
 
-        with open(STYLE_LOG_PATH, "w", encoding="utf-8") as sf, open(CHATML_PATH, "a", encoding="utf-8") as cf:
+        with open(STYLE_LOG_PATH, "w", encoding="utf-8") as sf:
             for idx, item in enumerate(benchmarks):
                 user_q = item["prompt"]
                 ans = item["gold"]
                 wiki_ctx = ""
-                if use_live_llm and idx < 2 and item.get("topic"):
+                if use_live_llm and item.get("topic"):
                     try:
                         from paigen.brain.autolearner import wiki_fetch
                         w = wiki_fetch(item["topic"], sentences=2)
@@ -1724,12 +1939,11 @@ class AutonomousStyleStudio:
                     except Exception as exc:
                         logger.debug("Benchmark wiki skipped: %s", exc)
 
-                if use_live_llm and idx < 2:
+                if use_live_llm and (idx < 2 or item.get("topic")):
                     cand = cls._query_local_ollama(user_q, wiki_ctx=wiki_ctx)
-                    cand_score = _score_synthesis_rubric(user_q, cand)
-                    gold_score = _score_synthesis_rubric(user_q, ans)
-                    if cand_score["accepted"] and cand_score["score"] >= gold_score["score"]:
-                        ans = cand
+                    if cand:
+                        cand_score = _score_synthesis_rubric(user_q, cand)
+                        live_cand_scores.append(float(cand_score["score"]))
                         live_synthesized += 1
 
                 final_rubric = _score_synthesis_rubric(user_q, ans)
@@ -1749,9 +1963,7 @@ class AutonomousStyleStudio:
                     "rubric": final_rubric,
                 }
                 sf.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                if user_q not in existing_user_prompts:
-                    cf.write(json.dumps({"messages": rec["messages"]}, ensure_ascii=False) + "\n")
-                    existing_user_prompts.add(user_q)
+                if append_chatml_dedup(CHATML_PATH, rec["messages"]):
                     added += 1
 
         if explore_random_topics > 0:
@@ -1765,7 +1977,6 @@ class AutonomousStyleStudio:
                     laptop_ctx=laptop_ctx,
                     use_live_llm=use_live_llm,
                     open_browser_search=False,
-                    allow_browser_typing=False,
                 )
                 rubric_scores.append(float(lres["rubric"]["score"]))
                 if lres["outcome"] == "promoted":
@@ -1784,12 +1995,16 @@ class AutonomousStyleStudio:
         )
 
         avg_rubric = round(sum(rubric_scores) / max(1, len(rubric_scores)), 3)
+        live_cand_avg_rubric = (
+            round(sum(live_cand_scores) / len(live_cand_scores), 3) if live_cand_scores else None
+        )
         report = {
             "status": "success",
             "benchmarks_evaluated": len(benchmarks),
             "random_topics_studied": studied_topics,
             "laptop_context": laptop_ctx,
             "live_llm_synthesized": live_synthesized,
+            "live_cand_avg_rubric": live_cand_avg_rubric,
             "avg_rubric_score": avg_rubric,
             "added_chatml": added,
             "staged_candidates": staged_count,

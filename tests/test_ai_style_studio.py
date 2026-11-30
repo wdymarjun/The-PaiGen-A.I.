@@ -42,6 +42,7 @@ class TestAIStyleStudio(unittest.TestCase):
             patch.object(style_mod, "STYLE_LOG_PATH", tmp_p / "style.jsonl"),
             patch.object(style_mod, "STAGING_PATH", tmp_p / "staging.jsonl"),
             patch.object(style_mod, "DPO_PATH", tmp_p / "dpo.jsonl"),
+            patch.object(style_mod, "DPO_UNPAIRED_PATH", tmp_p / "dpo_unpaired.jsonl"),
             patch.object(style_mod, "DIRECTIVES_PATH", tmp_p / "directives.json"),
             patch.object(style_mod, "TOPIC_HISTORY_PATH", tmp_p / "history.json"),
             patch.object(style_mod, "STUDY_REPORT_PATH", tmp_p / "study_report.json"),
@@ -70,6 +71,13 @@ class TestAIStyleStudio(unittest.TestCase):
         self.assertNotIn("sk-AbCdEf", clean)
         self.assertEqual(clean.count("[REDACTED]"), 3)
 
+        # Public source mode preserves arXiv IDs and GitHub stars while keeping secret scrubbing
+        pub = "Paper arXiv 250112 (142031* stars) token=secret123456"
+        pub_clean = scrub_sensitive_text(pub, include_contextual_otp=False)
+        self.assertIn("250112", pub_clean)
+        self.assertIn("142031", pub_clean)
+        self.assertNotIn("secret123456", pub_clean)
+
     def test_atomic_write_json_roundtrip(self):
         target = Path(self._tmp.name) / "sub" / "atomic.json"
         atomic_write_json(target, {"ok": True, "rules": ["r1"]})
@@ -77,11 +85,17 @@ class TestAIStyleStudio(unittest.TestCase):
         self.assertEqual(loaded, {"ok": True, "rules": ["r1"]})
 
     def test_verify_evidence_grounding_rejects_hallucination_to_dpo(self):
-        src = "Subsampled CRC32 pixel hashing detects static windows in microseconds before JPEG compression."
+        src = (
+            "Subsampled CRC32 pixel hashing detects static windows in microseconds before JPEG compression. "
+            "Hardware cursors require DPI scaling awareness."
+        )
         good_g = verify_evidence_grounding(["Subsampled CRC32 pixel hashing detects static windows"], src)
         bad_g = verify_evidence_grounding(["Quantum banana flux capacitor accelerates TCP packets"], src)
+        # Scattered single words across sentences ("static", "scaling", "compression", "hardware") must fail
+        scattered_g = verify_evidence_grounding(["compression hardware detects scaling microseconds windows"], src)
         self.assertEqual(good_g, 1.0)
         self.assertEqual(bad_g, 0.0)
+        self.assertEqual(scattered_g, 0.0)
 
         out = AutonomousStyleStudio._record_staging_or_dpo(
             topic="Fake topic",
@@ -91,8 +105,34 @@ class TestAIStyleStudio(unittest.TestCase):
             confidence=0.35,
         )
         self.assertEqual(out, "dpo_rejected")
-        self.assertTrue(style_mod.DPO_PATH.exists())
+        self.assertTrue(style_mod.DPO_UNPAIRED_PATH.exists())
+        self.assertFalse(style_mod.DPO_PATH.exists())
         self.assertEqual(style_mod.CHATML_PATH.read_text(encoding="utf-8").strip(), "")
+
+        # Teacher-repaired rejection produces a paired {prompt, chosen, rejected} row in DPO_PATH
+        with patch("paigen.brain.gemini_provider.is_configured", return_value=True), \
+             patch("paigen.brain.gemini_provider.generate_json", return_value={
+                 "verdict": "CRC32 detects static windows.",
+                 "mechanism": "Subsampled CRC32 pixel hashing checks drift.",
+                 "edge_cases": ["DPI scaling drift"],
+                 "verification_check": "Run test",
+                 "evidence_quotes": ["Subsampled CRC32 pixel hashing detects static windows"],
+                 "distilled_rule": "Hash pixels before JPEG encode.",
+                 "confidence": 0.9,
+             }):
+            out_paired = AutonomousStyleStudio._record_staging_or_dpo(
+                topic="CRC32 hashing",
+                candidate_text="Bad guess",
+                rubric={"accepted": False, "score": 0.4},
+                grounding_score=0.0,
+                confidence=0.35,
+                retrieved_context=src,
+            )
+        self.assertEqual(out_paired, "dpo_rejected")
+        self.assertTrue(style_mod.DPO_PATH.exists())
+        paired_row = json.loads(style_mod.DPO_PATH.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertIn("chosen", paired_row)
+        self.assertIn("rejected", paired_row)
 
     def test_bezier_trajectory_and_waypoints(self):
         pts = _bezier_trajectory((100, 100), (800, 600), steps=20, rng=random.Random(7))
@@ -149,16 +189,22 @@ class TestAIStyleStudio(unittest.TestCase):
         # Write CRLF Modelfile matching Windows checkout
         mf.write_bytes(b'FROM qwen2.5:7b\r\nSYSTEM """\r\nCore kernel.\r\n"""\r\n\r\n# --- Few-Shot ---\r\nMESSAGE user "hi"\r\n')
         mock_ok = MagicMock(returncode=0, stdout="ok", stderr="")
-        with patch("paigen.brain.ai_style_trainer.subprocess.run", return_value=mock_ok) as m_run:
-            st1 = evolve_modelfile_safely(tmp_root, ["Rule alpha verified.", "Rule beta verified."], "paigen-ai")
+        mock_http = MagicMock()
+        mock_http.__enter__.return_value = mock_http
+        mock_http.read.return_value = b'{"message": {"content": "OK"}}'
+        with patch("paigen.brain.ai_style_trainer.subprocess.run", return_value=mock_ok) as m_run, \
+             patch("paigen.brain.ai_style_trainer.urllib.request.urlopen", return_value=mock_http):
+            st1 = evolve_modelfile_safely(tmp_root, ['Rule alpha """injected""" verified.', "Rule beta verified."], "paigen-ai")
             st2 = evolve_modelfile_safely(tmp_root, ["Rule gamma updated."], "paigen-ai")
             self.assertEqual(st1, "ollama_kernel_upgraded")
             self.assertEqual(st2, "ollama_kernel_upgraded")
-            self.assertEqual(m_run.call_count, 4)
+            # 3 calls per run: create -> cp -> rm candidate
+            self.assertEqual(m_run.call_count, 6)
         evolved = (tmp_root / "output" / "Modelfile.paigen.evolved").read_text(encoding="utf-8")
         self.assertEqual(evolved.count("# <<< PAIGEN_EVOLVED_START >>>"), 1)
+        self.assertEqual(evolved.count('"""'), 2)
         self.assertIn("- Rule gamma updated.", evolved)
-        self.assertNotIn("Rule alpha verified.", evolved)
+        self.assertNotIn("Rule alpha", evolved)
 
     def test_distill_tri_style_and_context_discovery(self):
         res = AutonomousStyleStudio.distill_tri_style_and_retrain(
@@ -183,7 +229,7 @@ class TestAIStyleStudio(unittest.TestCase):
         self.assertIn("[SELF-DISTILLED STUDIO DIRECTIVES]:", sys_prompt)
 
     def test_hover_lifecycle_thread_safe_and_default_safe(self):
-        with patch("pyautogui.moveTo"), patch("pyautogui.position", return_value=(400, 400)), patch("pyautogui.size", return_value=(1920, 1200)):
+        with patch("pyautogui.moveTo") as m_move, patch("pyautogui.position", return_value=(400, 400)), patch("pyautogui.size", return_value=(1920, 1200)):
             st = AutonomousStyleStudio.start_hover(
                 duration_sec=2.0,
                 mode="autonomous",
@@ -192,10 +238,19 @@ class TestAIStyleStudio(unittest.TestCase):
                 auto_upgrade=False,
             )
             self.assertEqual(st["status"], "success")
+            self.assertFalse(st["move_cursor"])
             self.assertTrue(AutonomousStyleStudio.is_hover_active())
             sp = AutonomousStyleStudio.stop_hover()
             self.assertEqual(sp["status"], "success")
             self.assertFalse(AutonomousStyleStudio.is_hover_active())
+            m_move.assert_not_called()
+
+    def test_chatml_dedup_and_concept_mapping(self):
+        from paigen.brain.ai_style_trainer import append_chatml_dedup, _map_changed_file_to_concept
+        msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "Unique Q"}, {"role": "assistant", "content": "Ans"}]
+        self.assertTrue(append_chatml_dedup(style_mod.CHATML_PATH, msgs))
+        self.assertFalse(append_chatml_dedup(style_mod.CHATML_PATH, msgs))
+        self.assertIn("DPO", _map_changed_file_to_concept("paigen/brain/ai_style_trainer.py") or "")
 
 
 if __name__ == "__main__":
