@@ -759,6 +759,32 @@ async def handle_job_status(request: web.Request) -> web.Response:
     return web.json_response(controller.get_job_status(job_id))
 
 
+async def handle_sentinel_status(request: web.Request) -> web.Response:
+    """Returns live RoomSentinel CCTV doorway tripwire state & recent arrival/security events."""
+    from paigen.senses.room_sentinel import RoomSentinel
+    return web.json_response(RoomSentinel.get_status())
+
+
+async def handle_sentinel_control(request: web.Request) -> web.Response:
+    """Controls RoomSentinel (`start`, `stop`, `set_mode`, `set_tripwire`)."""
+    from paigen.senses.room_sentinel import RoomSentinel
+    try:
+        data = await request.json()
+        action = str(data.get("action", "status")).lower()
+        if action == "start":
+            return web.json_response(RoomSentinel.start(mode=str(data.get("mode", "auto")), channel=data.get("channel")))
+        if action == "stop":
+            return web.json_response(RoomSentinel.stop())
+        if action == "set_mode":
+            return web.json_response(RoomSentinel.set_mode(str(data.get("mode", "auto"))))
+        if action == "set_tripwire":
+            tw = RoomSentinel.set_tripwire(**{k: float(data[k]) for k in ("x1", "y1", "x2", "y2", "line_y") if k in data})
+            return web.json_response({"status": "success", "tripwire": tw})
+        return web.json_response(RoomSentinel.get_status())
+    except Exception as exc:
+        return web.json_response({"status": "error", "message": str(exc)}, status=400)
+
+
 async def handle_studio_status(request: web.Request) -> web.Response:
     """Returns live semantic Auto-Hover telemetry & Tri-Style Study report."""
     from paigen.brain.ai_style_trainer import AutonomousStyleStudio
@@ -1236,6 +1262,8 @@ def create_gateway_app() -> web.Application:
     app.router.add_post("/api/studio/hover", handle_studio_hover)
     app.router.add_post("/api/studio/study", handle_studio_study)
     app.router.add_get("/api/jobs/{job_id}", handle_job_status)
+    app.router.add_get("/api/sentinel/status", handle_sentinel_status)
+    app.router.add_post("/api/sentinel/control", handle_sentinel_control)
     app.router.add_post("/api/telephony/webhook", handle_telephony_webhook)
     app.router.add_get("/api/telephony/calls", handle_telephony_calls)
     app.router.add_post("/api/telephony/session/start", handle_telephony_session_start)
