@@ -1,30 +1,33 @@
 """
-PaiGen AI: RoomSentinel — CCTV Doorway Tripwire, Person ML & Jarvis Welcome/Security
+PaiGen AI: RoomSentinel — Hardened Doorway Tripwire, Person ML & Security/Welcome Engine
 Architect: Arjun Singh
 
-3-Stage Trigger Pipeline (designed for 24/7 house server laptops):
-1. Stage 1 (Zero-AI ROI Gate): Reads lightweight RTSP sub-stream (`subtype=1`),
-   crops normalized doorway ROI, and measures MOG2 / frame-diff motion.
-2. Stage 2 (Fast Local ML Person Gate): Runs OpenCV HOG person detector + shape
-   filter only when ROI motion exceeds threshold, tracks crossing direction
-   across `line_y` (`entering` vs `exiting`), and enforces cooldown lock.
-3. Stage 3 (Context Fusion + LLM/VLM):
-   - Checks Bluetooth proximity (`vivo V29`, `WH-CH520`, `CH`) via BluetoothScanner.
-   - Owner arriving / Welcome mode -> generates Jarvis greeting (Ollama primary,
-     Gemini failover) and speaks via VoiceEngine.
-   - Armed + unknown visitor -> inspects frame via Qwen2.5-VL / Gemini 4 Hydrogen
-     vision, saves bounded alert snapshot, and logs event for mobile APK alerts.
+3-Stage Trigger Pipeline (multi-camera ready via DoorwayTracker):
+1. Stage 1 (Zero-AI ROI Gate + IR/Light-Switch Flicker Rejection):
+   Reads lightweight RTSP sub-stream (`subtype=1`), crops normalized doorway ROI,
+   computes mean-normalized luminance diff so uniform room light switches or
+   IR-cut clicks never wake ML/VLM on an empty doorway.
+2. Stage 2 (Fast Local ML Person Gate + Hysteresis Crossing):
+   Runs OpenCV HOG person detector only on real structural motion, tracks
+   centroid across a deadband hysteresis zone (`line_y - 0.04` -> `line_y + 0.04`)
+   to distinguish true INWARD entry from exits/pauses, with per-action cooldowns.
+3. Stage 3 (Bluetooth Presence Cache + Snapshot-First Fail-Safe Alerts):
+   90s Bluetooth grace-period cache prevents BLE flapping alerts; armed alerts
+   save the evidence JPEG first and fail safe even if Ollama/TTS errors out.
 """
 
 import base64
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 import logging
 import os
 from pathlib import Path
+import re
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 import urllib.parse
 import urllib.request
 
@@ -56,6 +59,15 @@ DEFAULT_TRIPWIRE: Dict[str, float] = {
     "line_y": 0.55,
 }
 
+_RTSP_CRED_RE = re.compile(r"(rtsp://)([^/@:\s]+(?::[^/@\s]*)?)@", re.IGNORECASE)
+
+
+def redact_rtsp_url(url: str) -> str:
+    """Masks username/password credentials in RTSP URLs before logging."""
+    if not url:
+        return ""
+    return _RTSP_CRED_RE.sub(r"\1***:***@", url)
+
 
 def load_cctv_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
     path = config_path or LOCAL_CCTV_CONFIG_PATH
@@ -72,15 +84,19 @@ def build_rtsp_url(
     subtype: Optional[int] = None,
     config: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Builds URL-encoded CP Plus / ONVIF RTSP URL from env or ~/.paigen/cctv_config.json."""
-    env_url = os.getenv("PAIGEN_CCTV_RTSP_URL", "").strip()
-    if env_url and channel is None and subtype is None:
-        return env_url
+    """Builds RFC-3986 URL-encoded RTSP URL from env or ~/.paigen/cctv_config.json."""
+    if config is None:
+        env_url = os.getenv("PAIGEN_CCTV_RTSP_URL", "").strip()
+        if env_url and channel is None and subtype is None:
+            return env_url
+        cfg = load_cctv_config()
+    else:
+        cfg = config
 
-    cfg = config if config is not None else load_cctv_config()
     host = str(cfg.get("rtsp_host", "")).strip()
     if not host:
-        return env_url
+        raise ValueError("Missing or empty 'rtsp_host' in CCTV configuration.")
+
     port = int(cfg.get("rtsp_port", 554) or 554)
     user = urllib.parse.quote(str(cfg.get("username", "admin")), safe="")
     pwd = urllib.parse.quote(str(cfg.get("password", "")), safe="")
@@ -108,32 +124,68 @@ def _load_owner_bt_macs() -> List[str]:
     return macs
 
 
-class RoomSentinel:
-    """Thread-safe 3-stage doorway tripwire, Bluetooth proximity fusion, and alert/welcome controller."""
+class DoorwayTracker:
+    """Thread-safe per-camera doorway tripwire, hysteresis tracker, and presence cache."""
 
-    _lock = threading.RLock()
+    def __init__(self, channel: int = 2, cooldown_sec: float = 60.0, hysteresis: float = 0.04):
+        self._lock = threading.RLock()
+        self.channel = int(channel)
+        self.mode = "auto"
+        self.cooldown_sec = float(cooldown_sec)
+        self.hysteresis = float(hysteresis)
+        self.tripwire: Dict[str, float] = dict(DEFAULT_TRIPWIRE)
+        self._last_trigger_by_action: Dict[str, float] = {}
+        self._prev_centroid_y: Optional[float] = None
+        self._last_gray_roi: Optional[Any] = None
+        self._recent_events: Deque[Dict[str, Any]] = deque(maxlen=200)
+        self._frames_processed: int = 0
+        self._last_error: str = ""
+        self._bt_last_seen_ts: float = 0.0
+        self._bt_last_scan_ts: float = 0.0
+        self._bt_cached_present: bool = False
+        self._bt_grace_sec: float = 90.0
+        self._hog: Optional[Any] = None
+
+    def reset(self) -> None:
+        with self._lock:
+            self.mode = "auto"
+            self.channel = 2
+            self.cooldown_sec = 60.0
+            self.tripwire = dict(DEFAULT_TRIPWIRE)
+            self._last_trigger_by_action.clear()
+            self._prev_centroid_y = None
+            self._last_gray_roi = None
+            self._recent_events.clear()
+            self._frames_processed = 0
+            self._last_error = ""
+            self._bt_last_seen_ts = 0.0
+            self._bt_last_scan_ts = 0.0
+            self._bt_cached_present = False
+
+
+class RoomSentinel:
+    """Thread-safe facade over DoorwayTracker for CAM2 doorway monitoring."""
+
+    _tracker = DoorwayTracker(channel=2)
     _thread: Optional[threading.Thread] = None
     _stop_event = threading.Event()
     _active: bool = False
-    _mode: str = "auto"  # "auto" (Bluetooth decides), "welcome", "armed", "disarmed"
-    _channel: int = 2
-    _cooldown_sec: float = 60.0
-    _last_trigger_ts: float = 0.0
-    _prev_centroid_y: Optional[float] = None
-    _last_gray_roi: Optional[Any] = None
-    _hog: Optional[Any] = None
-    _recent_events: List[Dict[str, Any]] = []
-    _frames_processed: int = 0
-    _last_error: str = ""
-    _tripwire: Dict[str, float] = dict(DEFAULT_TRIPWIRE)
+    _worker_pool: Optional[ThreadPoolExecutor] = None
+
+    @classmethod
+    def reset_state(cls) -> None:
+        cls._stop_event.set()
+        cls._active = False
+        cls._tracker.reset()
 
     @classmethod
     def _ensure_hog(cls):
-        if cls._hog is None and CV2_OK:
-            hog = cv2.HOGDescriptor()
-            hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
-            cls._hog = hog
-        return cls._hog
+        with cls._tracker._lock:
+            if cls._tracker._hog is None and CV2_OK:
+                hog = cv2.HOGDescriptor()
+                hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+                cls._tracker._hog = hog
+            return cls._tracker._hog
 
     @classmethod
     def set_tripwire(
@@ -144,27 +196,32 @@ class RoomSentinel:
         y2: float = 0.90,
         line_y: float = 0.55,
     ) -> Dict[str, float]:
-        with cls._lock:
-            cls._tripwire = {
-                "x1": max(0.0, min(0.95, float(x1))),
-                "y1": max(0.0, min(0.95, float(y1))),
-                "x2": max(0.05, min(1.0, float(x2))),
-                "y2": max(0.05, min(1.0, float(y2))),
-                "line_y": max(0.05, min(0.95, float(line_y))),
-            }
-            return dict(cls._tripwire)
+        nx1 = max(0.0, min(0.95, float(x1)))
+        ny1 = max(0.0, min(0.95, float(y1)))
+        nx2 = max(nx1 + 0.05, min(1.0, float(x2)))
+        ny2 = max(ny1 + 0.05, min(1.0, float(y2)))
+        nly = max(0.05, min(0.95, float(line_y)))
+        with cls._tracker._lock:
+            cls._tracker.tripwire = {"x1": nx1, "y1": ny1, "x2": nx2, "y2": ny2, "line_y": nly}
+            return dict(cls._tracker.tripwire)
 
     @classmethod
     def set_mode(cls, mode: str) -> Dict[str, Any]:
         norm = (mode or "auto").strip().lower()
         if norm not in ("auto", "welcome", "armed", "disarmed"):
             return {"status": "error", "message": f"Invalid mode '{mode}'."}
-        with cls._lock:
-            cls._mode = norm
+        with cls._tracker._lock:
+            cls._tracker.mode = norm
         return {"status": "success", "mode": norm}
 
     @classmethod
-    def is_owner_nearby(cls) -> bool:
+    def is_owner_nearby(cls, now_ts: Optional[float] = None) -> bool:
+        """Checks Bluetooth proximity with a 5s scan cache and 90s grace hold against BLE flapping."""
+        now = time.monotonic() if now_ts is None else float(now_ts)
+        with cls._tracker._lock:
+            if (now - cls._tracker._bt_last_scan_ts) < 5.0:
+                return cls._tracker._bt_cached_present
+        present_now = False
         try:
             from paigen.senses.bluetooth_sentry import BluetoothScanner
             devs = BluetoothScanner().query_connected_devices()
@@ -172,22 +229,36 @@ class RoomSentinel:
             for mac, info in devs.items():
                 clean_mac = mac.lower().replace(":", "")
                 if info.get("connected") and (not owner_macs or clean_mac in owner_macs):
-                    return True
+                    present_now = True
+                    break
         except Exception as exc:
-            logger.debug("Bluetooth owner check skipped: %s", exc)
-        return False
+            logger.debug("Bluetooth owner check failed: %s", exc)
+            present_now = False
+
+        with cls._tracker._lock:
+            cls._tracker._bt_last_scan_ts = now
+            if present_now:
+                cls._tracker._bt_last_seen_ts = now
+                cls._tracker._bt_cached_present = True
+            elif cls._tracker._bt_last_seen_ts > 0 and (now - cls._tracker._bt_last_seen_ts) < cls._tracker._bt_grace_sec:
+                cls._tracker._bt_cached_present = True
+            else:
+                cls._tracker._bt_cached_present = False
+            return cls._tracker._bt_cached_present
 
     @classmethod
     def _detect_person_in_roi(cls, roi_bgr) -> Optional[Tuple[int, int, int, int]]:
-        """Stage 2 fast local ML person detector (OpenCV HOG + vertical silhouette check)."""
+        """Stage 2 fast local ML person detector (OpenCV HOG)."""
         if not CV2_OK or roi_bgr is None or roi_bgr.size == 0:
             return None
-        rh, rw = roi_bgr.shape[:2]
-        scale = 1.0
         probe = roi_bgr
+        if probe.ndim == 2:
+            probe = cv2.cvtColor(probe, cv2.COLOR_GRAY2BGR)
+        rh, rw = probe.shape[:2]
+        scale = 1.0
         if rw < 160 or rh < 160:
             scale = max(160.0 / max(1, rw), 160.0 / max(1, rh))
-            probe = cv2.resize(roi_bgr, (int(rw * scale), int(rh * scale)))
+            probe = cv2.resize(probe, (int(rw * scale), int(rh * scale)))
 
         hog = cls._ensure_hog()
         if hog is not None:
@@ -249,11 +320,12 @@ class RoomSentinel:
 
     @classmethod
     def _describe_visitor_frame(cls, frame_bgr) -> str:
-        if not CV2_OK or frame_bgr is None:
-            return "Person detected crossing doorway trigger."
-        ok, buf = cv2.imencode(".jpg", frame_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        if not CV2_OK or frame_bgr is None or frame_bgr.size == 0:
+            return "Unidentified person entered doorway."
+        enc_src = cv2.cvtColor(frame_bgr, cv2.COLOR_GRAY2BGR) if frame_bgr.ndim == 2 else frame_bgr
+        ok, buf = cv2.imencode(".jpg", enc_src, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
         if not ok:
-            return "Person detected crossing doorway trigger."
+            return "Unidentified person entered doorway."
         b64 = base64.b64encode(buf.tobytes()).decode("ascii")
         prompt = "Describe the person entering the doorway in one concise sentence (appearance, clothing, action). No filler."
         try:
@@ -282,7 +354,7 @@ class RoomSentinel:
                         return raw
             except Exception:
                 pass
-        return "Person crossed the room doorway trigger zone."
+        return "Unidentified person entered doorway (vision offline)."
 
     @classmethod
     def _speak(cls, text: str) -> None:
@@ -293,18 +365,23 @@ class RoomSentinel:
             logger.debug("RoomSentinel TTS skipped: %s", exc)
 
     @classmethod
-    def _save_alert_snapshot(cls, frame_bgr) -> Optional[str]:
-        if not CV2_OK or frame_bgr is None:
+    def _save_alert_snapshot(cls, frame_bgr, max_age_days: int = 7) -> Optional[str]:
+        if not CV2_OK or frame_bgr is None or frame_bgr.size == 0:
             return None
         try:
             ALERT_DIR.mkdir(parents=True, exist_ok=True)
             ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
-            out_path = ALERT_DIR / f"alert_ch{cls._channel}_{ts_tag}.jpg"
-            cv2.imwrite(str(out_path), frame_bgr)
-            # Keep last 50 snapshots bounded
+            out_path = ALERT_DIR / f"alert_ch{cls._tracker.channel}_{ts_tag}.jpg"
+            img_to_save = cv2.cvtColor(frame_bgr, cv2.COLOR_GRAY2BGR) if frame_bgr.ndim == 2 else frame_bgr
+            cv2.imwrite(str(out_path), img_to_save)
+            # Prune snapshots older than max_age_days and cap at 50 files
+            cutoff = time.time() - (max_age_days * 86400)
             files = sorted(ALERT_DIR.glob("alert_*.jpg"), key=lambda p: p.stat().st_mtime)
-            for old in files[:-50]:
-                old.unlink(missing_ok=True)
+            for f in files[:-50]:
+                f.unlink(missing_ok=True)
+            for f in files[-50:]:
+                if f.stat().st_mtime < cutoff:
+                    f.unlink(missing_ok=True)
             return str(out_path)
         except Exception as exc:
             logger.debug("Failed to save alert snapshot: %s", exc)
@@ -320,180 +397,224 @@ class RoomSentinel:
         speak_fn: Optional[Callable[[str], None]] = None,
     ) -> Optional[Dict[str, Any]]:
         """
-        Evaluates a single BGR frame through the 3-stage trigger pipeline.
-        Returns an event dict if a doorway crossing triggered Welcome or Security action, else None.
+        Evaluates a single frame through the hardened 3-stage pipeline:
+        1. Validates frame shape & runs mean-normalized motion + global flicker rejection.
+        2. Runs person detector & enforces hysteresis directional crossing (`outside -> inside`).
+        3. Applies per-action cooldowns, snapshot-first security alerts, and fail-safe TTS.
         """
-        if not CV2_OK or frame_bgr is None or frame_bgr.size == 0:
+        if not CV2_OK or frame_bgr is None or not hasattr(frame_bgr, "ndim") or frame_bgr.ndim < 2 or frame_bgr.size == 0:
             return None
 
-        with cls._lock:
-            cls._frames_processed += 1
-            if cls._mode == "disarmed":
+        tr = cls._tracker
+        with tr._lock:
+            tr._frames_processed += 1
+            if tr.mode == "disarmed":
                 return None
-            tw = dict(cls._tripwire)
-            prev_gray = cls._last_gray_roi
-            prev_cy = cls._prev_centroid_y
-            cooldown = cls._cooldown_sec
-            last_trig = cls._last_trigger_ts
-            mode_now = cls._mode
+            tw = dict(tr.tripwire)
+            prev_gray = tr._last_gray_roi
+            prev_cy = tr._prev_centroid_y
+            cooldown = tr.cooldown_sec
+            hyst = tr.hysteresis
+            mode_now = tr.mode
+            ch_now = tr.channel
 
         h, w = frame_bgr.shape[:2]
+        if h < 8 or w < 8:
+            return None
         x1 = max(0, min(w - 2, int(tw["x1"] * w)))
         y1 = max(0, min(h - 2, int(tw["y1"] * h)))
         x2 = max(x1 + 2, min(w, int(tw["x2"] * w)))
         y2 = max(y1 + 2, min(h, int(tw["y2"] * h)))
         roi = frame_bgr[y1:y2, x1:x2]
 
-        gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-        gray = cv2.GaussianBlur(gray, (9, 9), 0)
-        with cls._lock:
-            cls._last_gray_roi = gray
+        gray_raw = roi if roi.ndim == 2 else cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+        gray = cv2.GaussianBlur(gray_raw, (9, 9), 0)
+
+        with tr._lock:
+            tr._last_gray_roi = gray
 
         if prev_gray is None or prev_gray.shape != gray.shape:
             return None
 
-        # Stage 1: Zero-AI Motion Gate inside Doorway ROI
-        diff = cv2.absdiff(prev_gray, gray)
-        _, thresh = cv2.threshold(diff, 22, 255, cv2.THRESH_BINARY)
-        motion_ratio = float(np.count_nonzero(thresh)) / float(max(1, thresh.size))
-        if motion_ratio < 0.018:
+        # Stage 1: Raw change + Global Illumination / IR-Cut Flicker Rejection
+        raw_diff = cv2.absdiff(prev_gray, gray)
+        _, raw_thresh = cv2.threshold(raw_diff, 22, 255, cv2.THRESH_BINARY)
+        raw_ratio = float(np.count_nonzero(raw_thresh)) / float(max(1, raw_thresh.size))
+        if raw_ratio < 0.018:
             return None
 
-        # Stage 2: Fast Local ML Person Gate + Crossing Check
+        cur_norm = np.clip(gray.astype(np.float32) - float(np.mean(gray)) + 128.0, 0, 255).astype(np.uint8)
+        prev_norm = np.clip(prev_gray.astype(np.float32) - float(np.mean(prev_gray)) + 128.0, 0, 255).astype(np.uint8)
+        struct_diff = cv2.absdiff(prev_norm, cur_norm)
+        _, struct_thresh = cv2.threshold(struct_diff, 22, 255, cv2.THRESH_BINARY)
+        struct_ratio = float(np.count_nonzero(struct_thresh)) / float(max(1, struct_thresh.size))
+
+        # Uniform light switch / IR-cut click changes >85% pixels with near-zero structural change
+        if struct_ratio < 0.018:
+            return None
+
+        # Stage 2: Fast Local ML Person Gate + Hysteresis Directional Crossing
         det_fn = person_detector or cls._detect_person_in_roi
-        box = det_fn(roi)
+        try:
+            box = det_fn(roi)
+        except Exception as exc:
+            logger.debug("Person detector failed: %s", exc)
+            return None
         if box is None:
             return None
 
         bx, by, bw, bh = box
         cy_norm = float(by + bh * 0.5) / float(max(1, roi.shape[0]))
-        with cls._lock:
-            cls._prev_centroid_y = cy_norm
+        outside_lim = tw["line_y"] - hyst
+        inside_lim = tw["line_y"] + hyst
 
-        direction = "crossing"
-        if prev_cy is not None:
-            if prev_cy < tw["line_y"] <= cy_norm:
-                direction = "entering"
-            elif prev_cy > tw["line_y"] >= cy_norm:
-                direction = "exiting"
+        with tr._lock:
+            tr._prev_centroid_y = cy_norm
 
-        ts = time.monotonic() if now_ts is None else float(now_ts)
-        if (ts - last_trig) < cooldown:
+        # Never trigger on very first detection or non-entry movements (exit/pause)
+        if prev_cy is None:
+            return None
+        is_entry = (prev_cy <= outside_lim) and (cy_norm >= inside_lim)
+        if not is_entry:
             return None
 
-        # Stage 3: Context Fusion + Welcome / Security Action
-        with cls._lock:
-            cls._last_trigger_ts = ts
+        # Stage 3: Context Fusion + Per-Action Cooldown + Snapshot-First Resilience
+        ts = time.monotonic() if now_ts is None else float(now_ts)
+        try:
+            owner_ok = bool((owner_checker or cls.is_owner_nearby)())
+        except Exception as exc:
+            logger.warning("Owner checker error (failing closed): %s", exc)
+            owner_ok = False
 
-        owner_ok = (owner_checker or cls.is_owner_nearby)()
+        action_type = "welcome" if (mode_now == "welcome" or (mode_now == "auto" and owner_ok)) else "security_alert"
+
+        with tr._lock:
+            last_act_ts = tr._last_trigger_by_action.get(action_type, -1e9)
+            if (ts - last_act_ts) < cooldown:
+                return None
+            tr._last_trigger_by_action[action_type] = ts
+
         speaker = speak_fn or cls._speak
 
-        if mode_now == "welcome" or (mode_now == "auto" and owner_ok):
-            greeting = cls._generate_welcome_text()
-            speaker(greeting)
+        if action_type == "welcome":
+            try:
+                greeting = cls._generate_welcome_text()
+            except Exception:
+                greeting = "Welcome home, Arjun."
+            try:
+                speaker(greeting)
+            except Exception as exc:
+                logger.debug("Welcome speak failed: %s", exc)
             ev = {
                 "ts": datetime.now().isoformat(timespec="seconds"),
-                "channel": cls._channel,
+                "channel": ch_now,
                 "action": "welcome",
-                "direction": direction,
+                "direction": "entering",
                 "owner_present": owner_ok,
                 "message": greeting,
             }
         else:
-            desc = cls._describe_visitor_frame(frame_bgr)
             snap_path = cls._save_alert_snapshot(frame_bgr)
-            if mode_now == "armed":
+            try:
+                desc = cls._describe_visitor_frame(frame_bgr)
+            except Exception as exc:
+                logger.warning("Visitor description failed (%s); emitting fallback alert.", exc)
+                desc = "Unidentified person entered doorway (vision offline)."
+            try:
                 speaker("Attention. This room is actively monitored by PaiGen Sentinel.")
+            except Exception as exc:
+                logger.debug("Security alert speak failed: %s", exc)
             ev = {
                 "ts": datetime.now().isoformat(timespec="seconds"),
-                "channel": cls._channel,
+                "channel": ch_now,
                 "action": "security_alert",
-                "direction": direction,
+                "direction": "entering",
                 "owner_present": False,
                 "message": desc,
                 "snapshot": snap_path,
             }
 
-        with cls._lock:
-            cls._recent_events.insert(0, ev)
-            cls._recent_events = cls._recent_events[:30]
+        with tr._lock:
+            tr._recent_events.appendleft(ev)
         return ev
 
     @classmethod
     def start(cls, mode: str = "auto", channel: Optional[int] = None) -> Dict[str, Any]:
         if not CV2_OK:
             return {"status": "error", "message": "OpenCV (cv2) is required for RoomSentinel."}
-        with cls._lock:
+        with cls._tracker._lock:
             if cls._active and cls._thread and cls._thread.is_alive():
                 return {"status": "already_running", **cls.get_status()}
             cls.set_mode(mode)
             if channel is not None:
-                cls._channel = int(channel)
+                cls._tracker.channel = int(channel)
             cls._stop_event.clear()
             cls._active = True
-            cls._last_error = ""
+            cls._tracker._last_error = ""
+            if cls._worker_pool is None:
+                cls._worker_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="sentinel-worker")
 
         def _loop():
             os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
             backoff = 1.0
+            pending_future = None
             while not cls._stop_event.is_set():
-                url = build_rtsp_url(channel=cls._channel, subtype=1)
-                if not url:
-                    with cls._lock:
-                        cls._last_error = "No RTSP URL configured (~/.paigen/cctv_config.json)."
+                try:
+                    url = build_rtsp_url(channel=cls._tracker.channel, subtype=1)
+                except ValueError as exc:
+                    with cls._tracker._lock:
+                        cls._tracker._last_error = str(exc)
                     cls._stop_event.wait(5.0)
                     continue
+
                 cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
                 cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 4000)
                 if not cap.isOpened():
                     cap.release()
-                    with cls._lock:
-                        cls._last_error = f"Waiting for RTSP channel {cls._channel} reconnect..."
+                    with cls._tracker._lock:
+                        cls._tracker._last_error = f"Waiting for RTSP {redact_rtsp_url(url)} reconnect..."
                     cls._stop_event.wait(backoff)
                     backoff = min(8.0, backoff * 2.0)
                     continue
                 backoff = 1.0
-                with cls._lock:
-                    cls._last_error = ""
+                with cls._tracker._lock:
+                    cls._tracker._last_error = ""
                 try:
                     while not cls._stop_event.is_set():
                         ok, frame = cap.read()
                         if not ok or frame is None:
                             break
-                        cls.process_frame(frame)
-                        cls._stop_event.wait(0.12)  # ~8 FPS target
+                        if pending_future is None or pending_future.done():
+                            if cls._worker_pool is not None:
+                                pending_future = cls._worker_pool.submit(cls.process_frame, frame.copy())
+                        cls._stop_event.wait(0.12)
                 finally:
                     cap.release()
 
-            with cls._lock:
-                cls._active = False
+            cls._active = False
 
         t = threading.Thread(target=_loop, daemon=True, name="paigen-room-sentinel")
-        with cls._lock:
-            cls._thread = t
+        cls._thread = t
         t.start()
         return {"status": "started", **cls.get_status()}
 
     @classmethod
     def stop(cls) -> Dict[str, Any]:
         cls._stop_event.set()
-        with cls._lock:
-            t = cls._thread
-        if t and t.is_alive():
-            t.join(timeout=4.0)
-        with cls._lock:
-            cls._active = False
+        if cls._thread and cls._thread.is_alive():
+            cls._thread.join(timeout=4.0)
+        cls._active = False
         return {"status": "stopped", **cls.get_status()}
 
     @classmethod
     def get_status(cls) -> Dict[str, Any]:
-        with cls._lock:
+        with cls._tracker._lock:
             return {
                 "active": cls._active,
-                "mode": cls._mode,
-                "channel": cls._channel,
-                "tripwire": dict(cls._tripwire),
-                "frames_processed": cls._frames_processed,
-                "last_error": cls._last_error,
-                "recent_events": list(cls._recent_events[:10]),
+                "mode": cls._tracker.mode,
+                "channel": cls._tracker.channel,
+                "tripwire": dict(cls._tracker.tripwire),
+                "frames_processed": cls._tracker._frames_processed,
+                "last_error": cls._tracker._last_error,
+                "recent_events": list(cls._tracker._recent_events)[:10],
             }
