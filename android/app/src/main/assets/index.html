@@ -325,6 +325,45 @@
           Hover: Bezier window-aware navigation + UIA/SoM + 45s TTL safety ready.
         </div>
       </div>
+
+      <div class="card">
+        <div class="card-hdr">
+          <span class="card-title">📹 Home CCTV &amp; RoomSentinel</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <select id="cctvChannelSel" onchange="refreshCctvFrame()" style="background:var(--surface-2);color:#fff;border:1px solid var(--border);border-radius:8px;padding:3px 6px;font-size:10px;">
+              <option value="1">CAM 1</option>
+              <option value="2" selected>CAM 2</option>
+              <option value="3">CAM 3</option>
+              <option value="4">CAM 4</option>
+            </select>
+            <select id="cctvModeSel" onchange="setSentinelMode()" style="background:var(--surface-2);color:#fff;border:1px solid var(--border);border-radius:8px;padding:3px 6px;font-size:10px;">
+              <option value="auto">Auto (BT)</option>
+              <option value="welcome">Welcome</option>
+              <option value="armed">Armed</option>
+              <option value="disarmed">Disarmed</option>
+            </select>
+          </div>
+        </div>
+        <div style="position:relative;border-radius:10px;overflow:hidden;border:1px solid var(--border);background:#050505;min-height:150px;display:flex;align-items:center;justify-content:center;">
+          <img id="cctvPreviewImg" alt="CCTV Camera View" style="width:100%;height:auto;display:none;object-fit:contain;" />
+          <div id="cctvPlaceholder" style="font-size:11px;color:var(--muted);padding:24px 12px;text-align:center;">
+            Tap 📷 Snap or ⚡ Live Cam to view CAM2 doorway feed.
+          </div>
+        </div>
+        <div class="grid-3" style="margin-top:8px;">
+          <button class="btn btn-cyan btn-sm" onclick="refreshCctvFrame()">📷 Snap</button>
+          <button class="btn btn-ghost btn-sm" id="btnLiveCctv" onclick="toggleLiveCctv()">⚡ Live Cam: OFF</button>
+          <button class="btn btn-ghost btn-sm" id="btnSentinelToggle" onclick="toggleRoomSentinel()">🛡 Sentinel: OFF</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:11px;color:var(--muted);">
+          <span>Tripwire:</span>
+          <input id="cctvLineSlider" type="range" min="15" max="85" value="55" style="flex:1;" onchange="updateSentinelTripwire(this.value)" />
+          <span id="cctvLineVal">55%</span>
+        </div>
+        <div id="sentinelEventsBox" style="font-size:11px;color:var(--muted);margin-top:6px;padding:7px 9px;border:1px solid var(--border);border-radius:10px;background:#080808;">
+          Sentinel: Idle (CAM2 doorway tripwire ready).
+        </div>
+      </div>
     </section>
 
     <!-- ═══════════════ TAB 3: CALL RECORDINGS VAULT ═══════════════ -->
@@ -1990,9 +2029,123 @@
         try {
           const st = JSON.parse(PaiGenNative.getAppUpdateStatusJson());
           const shortH = (st.ota_bundle_sha256 || '').slice(0, 10) || 'built-in';
-          el.innerText = `Installed: v${st.version_name || '5.6.0'} (Build ${st.version_code || 13}) • OTA: ${shortH}`;
+          el.innerText = `Installed: v${st.version_name || '5.7.0'} (Build ${st.version_code || 14}) • OTA: ${shortH}`;
         } catch (e) {}
       }
+    }
+
+    let cctvLiveActive = false;
+    let cctvTimer = null;
+    let sentinelRunning = false;
+
+    function getSentinelBase() {
+      if (typeof PC_LAN_IP === 'string' && PC_LAN_IP && PC_LAN_IP !== '127.0.0.1') {
+        return `http://${PC_LAN_IP}:${PC_GW_PORT || 8765}`;
+      }
+      return SERVER_URL;
+    }
+
+    async function refreshCctvFrame() {
+      const chEl = document.getElementById('cctvChannelSel');
+      const img = document.getElementById('cctvPreviewImg');
+      const ph = document.getElementById('cctvPlaceholder');
+      const ch = chEl ? chEl.value : '2';
+      const base = getSentinelBase();
+      try {
+        const res = await fetch(`${base}/api/sentinel/frame?ch=${encodeURIComponent(ch)}&overlay=1&t=${Date.now()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const objUrl = URL.createObjectURL(blob);
+        if (img) {
+          if (img.dataset.blobUrl) URL.revokeObjectURL(img.dataset.blobUrl);
+          img.dataset.blobUrl = objUrl;
+          img.src = objUrl;
+          img.style.display = 'block';
+        }
+        if (ph) ph.style.display = 'none';
+      } catch (e) {
+        if (ph && (!img || img.style.display === 'none')) {
+          ph.innerText = 'CAM stream unreachable — ensure PC Gateway is online on same Wi-Fi.';
+        }
+      }
+    }
+
+    function toggleLiveCctv() {
+      cctvLiveActive = !cctvLiveActive;
+      const btn = document.getElementById('btnLiveCctv');
+      if (btn) btn.innerText = cctvLiveActive ? '⚡ Live Cam: ON' : '⚡ Live Cam: OFF';
+      if (cctvTimer) {
+        clearInterval(cctvTimer);
+        cctvTimer = null;
+      }
+      if (cctvLiveActive) {
+        refreshCctvFrame();
+        refreshSentinelStatus();
+        cctvTimer = setInterval(() => {
+          refreshCctvFrame();
+          refreshSentinelStatus();
+        }, 700);
+      }
+    }
+
+    async function refreshSentinelStatus() {
+      const box = document.getElementById('sentinelEventsBox');
+      const btn = document.getElementById('btnSentinelToggle');
+      try {
+        const res = await fetch(`${getSentinelBase()}/api/sentinel/status`);
+        if (!res.ok) return;
+        const st = await res.json();
+        sentinelRunning = !!st.active;
+        if (btn) btn.innerText = sentinelRunning ? '🛡 Sentinel: ON' : '🛡 Sentinel: OFF';
+        const ev = (st.recent_events && st.recent_events[0])
+          ? `\nLast: [${st.recent_events[0].action}] ${st.recent_events[0].message}`
+          : '';
+        if (box) {
+          box.innerText = `Sentinel: ${sentinelRunning ? 'ACTIVE' : 'IDLE'} • CAM${st.channel || 2} [${st.mode}] • Frames: ${st.frames_processed || 0}${ev}`;
+        }
+      } catch (e) {}
+    }
+
+    async function toggleRoomSentinel() {
+      const ch = parseInt((document.getElementById('cctvChannelSel') || {}).value || '2', 10);
+      const mode = (document.getElementById('cctvModeSel') || {}).value || 'auto';
+      const action = sentinelRunning ? 'stop' : 'start';
+      try {
+        await fetch(`${getSentinelBase()}/api/sentinel/control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action, mode, channel: ch }),
+        });
+        await refreshSentinelStatus();
+        refreshCctvFrame();
+      } catch (e) {}
+    }
+
+    async function setSentinelMode() {
+      const mode = (document.getElementById('cctvModeSel') || {}).value || 'auto';
+      try {
+        await fetch(`${getSentinelBase()}/api/sentinel/control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'set_mode', mode }),
+        });
+        await refreshSentinelStatus();
+        refreshCctvFrame();
+      } catch (e) {}
+    }
+
+    async function updateSentinelTripwire(pct) {
+      const lbl = document.getElementById('cctvLineVal');
+      if (lbl) lbl.innerText = `${pct}%`;
+      const lineY = Math.max(0.10, Math.min(0.90, Number(pct) / 100.0));
+      try {
+        await fetch(`${getSentinelBase()}/api/sentinel/control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'set_tripwire', line_y: lineY }),
+        });
+        refreshCctvFrame();
+      } catch (e) {}
     }
 
     function checkAppUpdates() {

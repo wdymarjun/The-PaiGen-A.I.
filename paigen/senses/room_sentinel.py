@@ -137,6 +137,8 @@ class DoorwayTracker:
         self._last_trigger_by_action: Dict[str, float] = {}
         self._prev_centroid_y: Optional[float] = None
         self._last_gray_roi: Optional[Any] = None
+        self._last_frame_bgr: Optional[Any] = None
+        self._last_frame_ts: float = 0.0
         self._recent_events: Deque[Dict[str, Any]] = deque(maxlen=200)
         self._frames_processed: int = 0
         self._last_error: str = ""
@@ -155,6 +157,8 @@ class DoorwayTracker:
             self._last_trigger_by_action.clear()
             self._prev_centroid_y = None
             self._last_gray_roi = None
+            self._last_frame_bgr = None
+            self._last_frame_ts = 0.0
             self._recent_events.clear()
             self._frames_processed = 0
             self._last_error = ""
@@ -408,6 +412,8 @@ class RoomSentinel:
         tr = cls._tracker
         with tr._lock:
             tr._frames_processed += 1
+            tr._last_frame_bgr = frame_bgr
+            tr._last_frame_ts = time.monotonic()
             if tr.mode == "disarmed":
                 return None
             tw = dict(tr.tripwire)
@@ -618,3 +624,50 @@ class RoomSentinel:
                 "last_error": cls._tracker._last_error,
                 "recent_events": list(cls._tracker._recent_events)[:10],
             }
+
+    @classmethod
+    def get_latest_jpeg(cls, channel: Optional[int] = None, draw_tripwire: bool = True) -> Optional[bytes]:
+        """Returns latest CAM frame (or grabs a fresh RTSP snapshot) with optional tripwire overlay."""
+        if not CV2_OK:
+            return None
+        tr = cls._tracker
+        with tr._lock:
+            ch = int(channel if channel is not None else tr.channel)
+            tw = dict(tr.tripwire)
+            mode_now = tr.mode
+            cached = tr._last_frame_bgr if (ch == tr.channel and (time.monotonic() - tr._last_frame_ts) < 4.0) else None
+
+        frame = cached.copy() if cached is not None else None
+        if frame is None:
+            try:
+                url = build_rtsp_url(channel=ch, subtype=1)
+                os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
+                cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+                cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 3500)
+                ok, grabbed = cap.read()
+                cap.release()
+                if ok and grabbed is not None and grabbed.size > 0:
+                    frame = grabbed
+            except Exception as exc:
+                logger.debug("RTSP snapshot grab failed: %s", exc)
+                return None
+
+        if frame is None or frame.size == 0:
+            return None
+
+        if frame.ndim == 2:
+            frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+
+        if draw_tripwire:
+            h, w = frame.shape[:2]
+            x1 = max(0, min(w - 1, int(tw["x1"] * w)))
+            y1 = max(0, min(h - 1, int(tw["y1"] * h)))
+            x2 = max(x1 + 1, min(w - 1, int(tw["x2"] * w)))
+            y2 = max(y1 + 1, min(h - 1, int(tw["y2"] * h)))
+            ly = max(y1, min(y2, y1 + int(tw["line_y"] * (y2 - y1))))
+            cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 220, 255), 1)
+            cv2.line(frame, (x1, ly), (x2, ly), (0, 140, 255), 2)
+            cv2.putText(frame, f"CAM{ch} [{mode_now.upper()}]", (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 255, 180), 1, cv2.LINE_AA)
+
+        ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+        return buf.tobytes() if ok else None

@@ -785,6 +785,19 @@ async def handle_sentinel_control(request: web.Request) -> web.Response:
         return web.json_response({"status": "error", "message": str(exc)}, status=400)
 
 
+async def handle_sentinel_frame(request: web.Request) -> web.Response:
+    """Returns live CCTV JPEG frame with doorway tripwire overlay."""
+    from paigen.senses.room_sentinel import RoomSentinel
+    ch_param = request.query.get("ch")
+    ch = int(ch_param) if ch_param and ch_param.isdigit() else None
+    overlay = request.query.get("overlay", "1") != "0"
+    loop = asyncio.get_event_loop()
+    jpg = await loop.run_in_executor(None, RoomSentinel.get_latest_jpeg, ch, overlay)
+    if not jpg:
+        return web.Response(text="CCTV stream unavailable", status=503)
+    return web.Response(body=jpg, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 async def handle_studio_status(request: web.Request) -> web.Response:
     """Returns live semantic Auto-Hover telemetry & Tri-Style Study report."""
     from paigen.brain.ai_style_trainer import AutonomousStyleStudio
@@ -1264,6 +1277,7 @@ def create_gateway_app() -> web.Application:
     app.router.add_get("/api/jobs/{job_id}", handle_job_status)
     app.router.add_get("/api/sentinel/status", handle_sentinel_status)
     app.router.add_post("/api/sentinel/control", handle_sentinel_control)
+    app.router.add_get("/api/sentinel/frame", handle_sentinel_frame)
     app.router.add_post("/api/telephony/webhook", handle_telephony_webhook)
     app.router.add_get("/api/telephony/calls", handle_telephony_calls)
     app.router.add_post("/api/telephony/session/start", handle_telephony_session_start)
