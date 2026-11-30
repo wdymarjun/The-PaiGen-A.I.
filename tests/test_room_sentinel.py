@@ -5,7 +5,13 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from paigen.senses.room_sentinel import RoomSentinel, build_rtsp_url, redact_rtsp_url
+from paigen.senses.room_sentinel import (
+    RoomSentinel,
+    _select_reachable_rtsp_url,
+    build_candidate_rtsp_urls,
+    build_rtsp_url,
+    redact_rtsp_url,
+)
 
 
 def _make_frame(
@@ -284,6 +290,47 @@ class TestRoomSentinelHardened(unittest.TestCase):
             )
         self.assertIsNotNone(ev2)
         self.assertEqual(ev2["action"], "security_alert")
+
+    def test_candidate_rtsp_urls_and_remote_failover_selection(self):
+        """LAN host is ordered first, remote DDNS/VPN second, and failover picks first TCP-reachable endpoint."""
+        urls = build_candidate_rtsp_urls(
+            config={
+                "rtsp_host": "192.168.31.64",
+                "rtsp_port": 554,
+                "remote_rtsp_host": "home.myddns.org",
+                "remote_rtsp_port": 1554,
+                "username": "admin",
+                "password": "B@1",
+                "channel": 2,
+                "sub_stream_subtype": 1,
+            }
+        )
+        self.assertEqual(len(urls), 2)
+        self.assertIn("@192.168.31.64:554/", urls[0])
+        self.assertIn("@home.myddns.org:1554/", urls[1])
+        with patch(
+            "paigen.senses.room_sentinel._probe_rtsp_tcp",
+            side_effect=lambda u, timeout_sec=1.2: "home.myddns.org" in u,
+        ):
+            picked = _select_reachable_rtsp_url(urls)
+        self.assertIn("home.myddns.org:1554", picked)
+
+    def test_configure_remote_persists_without_leaking_password(self):
+        """RoomSentinel.configure_remote updates remote fallback host safely without returning secrets."""
+        import json
+        from pathlib import Path
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "cctv_config.json"
+            cfg_path.write_text(json.dumps({"rtsp_host": "192.168.31.64", "password": "SuperSecretPassword"}), encoding="utf-8")
+            res = RoomSentinel.configure_remote(remote_host="100.88.12.5", remote_port=554, config_path=cfg_path)
+            self.assertEqual(res["status"], "success")
+            self.assertEqual(res["remote_rtsp_host"], "100.88.12.5")
+            self.assertNotIn("SuperSecretPassword", json.dumps(res))
+            saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["remote_rtsp_host"], "100.88.12.5")
+            self.assertEqual(saved["password"], "SuperSecretPassword")
 
 
 if __name__ == "__main__":

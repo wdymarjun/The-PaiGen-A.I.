@@ -994,12 +994,66 @@ class handler(BaseHTTPRequestHandler):
             self._send_bytes(base64.b64decode(scr["b64"]), "image/jpeg")
             return
 
+        if path == "/api/sentinel/status":
+            st = dict(STORE.get_json("paigen:sentinel_status") or {})
+            pc_on = _is_pc_online()
+            st.setdefault("mode", "auto")
+            st.setdefault("channel", 2)
+            st.setdefault("frames_processed", 0)
+            st.setdefault("recent_events", [])
+            st["pc_online"] = pc_on
+            st["relay"] = "render"
+            if not pc_on:
+                st["active"] = False
+                if not st.get("last_error"):
+                    st["last_error"] = "Home PC offline on Render — start home server with run_cloud_uplink.bat or set a remote DDNS/VPN RTSP host."
+            else:
+                st.setdefault("active", False)
+            self._send_json(st)
+            return
+
+        if path == "/api/sentinel/frame":
+            ch_raw = (qs.get("ch") or ["2"])[0]
+            ch = int(ch_raw) if str(ch_raw).isdigit() else 2
+            overlay = (qs.get("overlay") or ["1"])[0] != "0"
+            if (qs.get("watch") or ["1"])[0] == "1":
+                STORE.set_json(
+                    "paigen:sentinel_watch",
+                    {"until": time.time() + 10.0, "channel": ch, "overlay": overlay},
+                    ex=15,
+                )
+            fr = STORE.get_json(f"paigen:sentinel_frame:{ch}")
+            if not fr or (time.time() - float(fr.get("ts", 0.0))) > 3.0:
+                if _is_pc_online():
+                    _dispatch_to_pc_and_wait(
+                        "sentinel_capture",
+                        {"channel": ch, "overlay": overlay},
+                        wait_sec=4.5,
+                    )
+                    fr = STORE.get_json(f"paigen:sentinel_frame:{ch}") or fr
+            if not fr or not fr.get("b64"):
+                msg = b"Home PC offline on Render" if not _is_pc_online() else b"CCTV stream unavailable"
+                self._send_bytes(msg, "text/plain", status=503)
+                return
+            self._send_bytes(base64.b64decode(fr["b64"]), "image/jpeg")
+            return
+
         if path == "/api/uplink/poll":
             cmds = STORE.pop_all_cmds()
             sw = STORE.get_json("paigen:screen_watch") or {}
             watch_active = float(sw.get("until", 0.0)) > time.time()
+            ctw = STORE.get_json("paigen:sentinel_watch") or {}
+            sentinel_watch_active = float(ctw.get("until", 0.0)) > time.time()
             needs_restore = not bool(STORE.get_json("paigen:calls") or STORE.get_json("paigen:chat_feed"))
-            self._send_json({"status": "ok", "commands": cmds, "watch_active": watch_active, "needs_state_restore": needs_restore})
+            self._send_json({
+                "status": "ok",
+                "commands": cmds,
+                "watch_active": watch_active,
+                "sentinel_watch_active": sentinel_watch_active,
+                "sentinel_channel": int(ctw.get("channel", 2) or 2),
+                "sentinel_overlay": bool(ctw.get("overlay", True)),
+                "needs_state_restore": needs_restore,
+            })
             return
 
         if path == "/api/telephony/calls":
@@ -1102,6 +1156,20 @@ class handler(BaseHTTPRequestHandler):
         if path == "/api/uplink/screen":
             if data.get("b64"):
                 STORE.set_json("paigen:latest_screen", {"b64": data["b64"], "ts": time.time()}, ex=120)
+            self._send_json({"status": "ok"})
+            return
+
+        if path == "/api/uplink/sentinel":
+            ch = int(data.get("channel", 2) or 2)
+            st = data.get("status")
+            if isinstance(st, dict):
+                st_copy = dict(st)
+                st_copy["ts"] = time.time()
+                STORE.set_json("paigen:sentinel_status", st_copy, ex=120)
+            if data.get("b64"):
+                payload = {"b64": data["b64"], "channel": ch, "ts": time.time()}
+                STORE.set_json(f"paigen:sentinel_frame:{ch}", payload, ex=120)
+                STORE.set_json("paigen:sentinel_frame", payload, ex=120)
             self._send_json({"status": "ok"})
             return
 
@@ -1333,6 +1401,22 @@ class handler(BaseHTTPRequestHandler):
         if path == "/api/audio/bridge/test_speak":
             pc_res = _dispatch_to_pc_and_wait("audio_bridge_test_speak", data, wait_sec=8.0)
             self._send_json(pc_res or {"status": "error", "message": "PC Uplink offline."})
+            return
+
+        if path == "/api/sentinel/control":
+            emit_log("INFO", "SENTINEL", f"Sentinel control: {data.get('action', 'status')}", {"channel": data.get("channel")})
+            pc_res = _dispatch_to_pc_and_wait("sentinel_control", data, wait_sec=8.0 if is_render else 5.0)
+            if pc_res is not None:
+                if "active" in pc_res or "mode" in pc_res:
+                    st_copy = dict(pc_res)
+                    st_copy["ts"] = time.time()
+                    STORE.set_json("paigen:sentinel_status", st_copy, ex=120)
+                self._send_json(pc_res)
+            else:
+                self._send_json(
+                    {"status": "error", "pc_online": False, "message": "Home PC offline — power on home server running run_cloud_uplink.bat."},
+                    status=503,
+                )
             return
 
         self._send_json({"status": "error", "message": f"Unknown route {path}"}, status=404)

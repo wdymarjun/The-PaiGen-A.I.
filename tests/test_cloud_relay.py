@@ -214,8 +214,8 @@ class TestVercelCloudRelay(unittest.TestCase):
             )
             with urllib.request.urlopen(req_ver, timeout=4) as resp:
                 vdata = json.loads(resp.read().decode("utf-8"))
-                self.assertTrue(vdata.get("version_code", 0) >= 14)
-                self.assertEqual(vdata.get("version_name"), "5.7.0")
+                self.assertTrue(vdata.get("version_code", 0) >= 15)
+                self.assertEqual(vdata.get("version_name"), "5.7.1")
                 self.assertTrue(len(vdata.get("bundle_sha256", "")) == 64)
             req_bun = urllib.request.Request(
                 f"{self.base_url}/api/app/bundle",
@@ -255,6 +255,67 @@ class TestVercelCloudRelay(unittest.TestCase):
             with urllib.request.urlopen(req_hist, timeout=4) as resp:
                 hdata = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(any("Saved chat before Render restart" in m["text"] for m in hdata.get("messages", [])))
+
+    def test_remote_cctv_sentinel_relay_roundtrip_and_offline_status(self):
+        vercel_api._MEM_KV.clear()
+        vercel_api._MEM_QUEUE.clear()
+        with patch.dict(os.environ, {"PAIGEN_CLOUD_TOKEN": "cctv_tok"}):
+            # 1. Offline status & frame return crisp diagnostics / 503
+            req_off = urllib.request.Request(
+                f"{self.base_url}/api/sentinel/status",
+                headers={"Authorization": "Bearer cctv_tok"},
+            )
+            with urllib.request.urlopen(req_off, timeout=4) as resp:
+                st_off = json.loads(resp.read().decode("utf-8"))
+                self.assertFalse(st_off["pc_online"])
+                self.assertFalse(st_off["active"])
+                self.assertIn("Home PC offline", st_off.get("last_error", ""))
+
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"{self.base_url}/api/sentinel/frame?ch=2&token=cctv_tok", timeout=4)
+            self.assertEqual(ctx.exception.code, 503)
+
+            # 2. Online home PC uplink pushes RoomSentinel status + JPEG frame
+            fake_jpg = b"\xff\xd8\xff\xe0FAKE_CAM2_JPEG\xff\xd9"
+            with patch("paigen.senses.room_sentinel.RoomSentinel.get_latest_jpeg", return_value=fake_jpg), \
+                 patch("paigen.senses.room_sentinel.RoomSentinel.get_status", return_value={"active": True, "mode": "armed", "channel": 2, "frames_processed": 7, "last_error": "", "recent_events": []}):
+                worker = CloudUplinkWorker(cloud_url=self.base_url, cloud_token="cctv_tok", poll_interval_sec=0.1)
+                worker.send_heartbeat()
+                pushed = worker.push_sentinel(channel=2, overlay=True, include_frame=True)
+                self.assertEqual(pushed["status"], "success")
+                self.assertTrue(pushed["has_frame"])
+
+            with urllib.request.urlopen(f"{self.base_url}/api/sentinel/frame?ch=2&watch=1&token=cctv_tok", timeout=4) as resp:
+                self.assertEqual(resp.read(), fake_jpg)
+
+            req_poll = urllib.request.Request(
+                f"{self.base_url}/api/uplink/poll",
+                headers={"Authorization": "Bearer cctv_tok"},
+            )
+            with urllib.request.urlopen(req_poll, timeout=4) as resp:
+                poll_d = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(poll_d.get("sentinel_watch_active"))
+                self.assertEqual(poll_d.get("sentinel_channel"), 2)
+
+            # 3. Remote sentinel control round-trip while PC is away-accessible via Render
+            with patch("paigen.senses.room_sentinel.RoomSentinel.set_mode", return_value={"status": "success", "mode": "welcome"}), \
+                 patch("paigen.senses.room_sentinel.RoomSentinel.get_latest_jpeg", return_value=fake_jpg):
+                def _poll_once():
+                    time.sleep(0.15)
+                    worker.step()
+
+                t = threading.Thread(target=_poll_once, daemon=True)
+                t.start()
+                req_ctrl = urllib.request.Request(
+                    f"{self.base_url}/api/sentinel/control",
+                    data=json.dumps({"action": "set_mode", "mode": "welcome", "channel": 2}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Authorization": "Bearer cctv_tok"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_ctrl, timeout=6) as resp:
+                    ctrl_res = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(ctrl_res.get("mode"), "welcome")
+                t.join(timeout=2)
 
 
 if __name__ == "__main__":

@@ -780,6 +780,14 @@ async def handle_sentinel_control(request: web.Request) -> web.Response:
         if action == "set_tripwire":
             tw = RoomSentinel.set_tripwire(**{k: float(data[k]) for k in ("x1", "y1", "x2", "y2", "line_y") if k in data})
             return web.json_response({"status": "success", "tripwire": tw})
+        if action == "set_remote":
+            res = RoomSentinel.configure_remote(
+                remote_host=str(data.get("remote_host", "")),
+                remote_port=int(data.get("remote_port", 554) or 554),
+                rtsp_host=data.get("rtsp_host"),
+                rtsp_port=data.get("rtsp_port"),
+            )
+            return web.json_response({**res, **RoomSentinel.get_status()})
         return web.json_response(RoomSentinel.get_status())
     except Exception as exc:
         return web.json_response({"status": "error", "message": str(exc)}, status=400)

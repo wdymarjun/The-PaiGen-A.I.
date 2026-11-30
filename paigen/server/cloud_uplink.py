@@ -83,11 +83,17 @@ class CloudUplinkWorker:
         self.running = False
         self._last_heartbeat = 0.0
         self._last_screen_push = 0.0
+        self._last_sentinel_push = 0.0
         self._last_state_sync = 0.0
         self._last_screen_sig: Optional[int] = None
         self._watch_until = 0.0
+        self._sentinel_watch_until = 0.0
+        self._sentinel_channel = 2
+        self._sentinel_overlay = True
         self._push_lock = threading.Lock()
         self._push_inflight = False
+        self._sentinel_lock = threading.Lock()
+        self._sentinel_inflight = False
         self.mirror_path = DEFAULT_MIRROR_PATH
 
     def _headers(self) -> Dict[str, str]:
@@ -150,6 +156,50 @@ class CloudUplinkWorker:
             finally:
                 with self._push_lock:
                     self._push_inflight = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def push_sentinel(
+        self,
+        channel: Optional[int] = None,
+        overlay: Optional[bool] = None,
+        include_frame: bool = True,
+    ) -> Dict[str, Any]:
+        """Pushes RoomSentinel status (and live CAM JPEG frame when requested) to Render Hub."""
+        from paigen.senses.room_sentinel import RoomSentinel
+
+        st = RoomSentinel.get_status()
+        ch = int(channel if channel is not None else st.get("channel", self._sentinel_channel or 2))
+        ov = self._sentinel_overlay if overlay is None else bool(overlay)
+        b64 = ""
+        if include_frame:
+            jpg = RoomSentinel.get_latest_jpeg(channel=ch, draw_tripwire=ov)
+            st = RoomSentinel.get_status()
+            if jpg:
+                b64 = base64.b64encode(jpg).decode("ascii")
+        self._post("/api/uplink/sentinel", {"channel": ch, "status": st, "b64": b64})
+        self._last_sentinel_push = time.time()
+        return {"status": "success" if b64 else ("ok" if not include_frame else "unavailable"), "has_frame": bool(b64), "channel": ch, "sentinel": st}
+
+    def _schedule_async_sentinel_push(self, include_frame: bool = True):
+        """Pushes RoomSentinel frame/status off the uplink poll thread."""
+        with self._sentinel_lock:
+            if self._sentinel_inflight:
+                return
+            self._sentinel_inflight = True
+
+        def _worker():
+            try:
+                self.push_sentinel(
+                    channel=self._sentinel_channel,
+                    overlay=self._sentinel_overlay,
+                    include_frame=include_frame,
+                )
+            except Exception:
+                pass
+            finally:
+                with self._sentinel_lock:
+                    self._sentinel_inflight = False
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -257,6 +307,51 @@ class CloudUplinkWorker:
             )
             return {"status": "success" if ok else "error", "played": ok}
 
+        if ctype == "sentinel_capture":
+            ch = p.get("channel")
+            if ch is not None:
+                self._sentinel_channel = int(ch)
+            self._sentinel_overlay = bool(p.get("overlay", True))
+            self._sentinel_watch_until = max(self._sentinel_watch_until, time.time() + 10.0)
+            return self.push_sentinel(
+                channel=self._sentinel_channel,
+                overlay=self._sentinel_overlay,
+                include_frame=True,
+            )
+
+        if ctype == "sentinel_control":
+            from paigen.senses.room_sentinel import RoomSentinel
+
+            act = str(p.get("action", "status")).lower()
+            if act == "start":
+                res = RoomSentinel.start(mode=str(p.get("mode", "auto")), channel=p.get("channel"))
+            elif act == "stop":
+                res = RoomSentinel.stop()
+            elif act == "set_mode":
+                res = RoomSentinel.set_mode(str(p.get("mode", "auto")))
+            elif act == "set_tripwire":
+                tw = RoomSentinel.set_tripwire(**{k: float(p[k]) for k in ("x1", "y1", "x2", "y2", "line_y") if k in p})
+                res = {"status": "success", "tripwire": tw}
+            elif act == "set_remote":
+                res = RoomSentinel.configure_remote(
+                    remote_host=str(p.get("remote_host", "")),
+                    remote_port=int(p.get("remote_port", 554) or 554),
+                    rtsp_host=p.get("rtsp_host"),
+                    rtsp_port=p.get("rtsp_port"),
+                )
+            else:
+                res = RoomSentinel.get_status()
+            merged = {**RoomSentinel.get_status(), **res}
+            try:
+                self.push_sentinel(
+                    channel=int(p.get("channel", merged.get("channel", self._sentinel_channel))),
+                    overlay=self._sentinel_overlay,
+                    include_frame=(act != "stop"),
+                )
+            except Exception:
+                pass
+            return merged
+
         return {"status": "error", "message": f"Unknown command type '{ctype}'"}
 
     def sync_cloud_state(self) -> Dict[str, Any]:
@@ -306,10 +401,20 @@ class CloudUplinkWorker:
                 pass
         if polled.get("watch_active"):
             self._watch_until = max(self._watch_until, now + 6.0)
+        if polled.get("sentinel_watch_active"):
+            self._sentinel_watch_until = max(self._sentinel_watch_until, now + 8.0)
+            if polled.get("sentinel_channel") is not None:
+                self._sentinel_channel = int(polled["sentinel_channel"])
+            if "sentinel_overlay" in polled:
+                self._sentinel_overlay = bool(polled["sentinel_overlay"])
         watching = time.time() < self._watch_until
         screen_interval = 0.28 if watching else 12.0
         if time.time() - self._last_screen_push >= screen_interval:
             self._schedule_async_screen_push(delay_sec=0.0, force=not watching)
+        sentinel_watching = time.time() < self._sentinel_watch_until
+        sentinel_interval = 0.65 if sentinel_watching else 15.0
+        if time.time() - self._last_sentinel_push >= sentinel_interval:
+            self._schedule_async_sentinel_push(include_frame=sentinel_watching)
         cmds = polled.get("commands", [])
         for cmd in cmds:
             cid = cmd.get("cmd_id")

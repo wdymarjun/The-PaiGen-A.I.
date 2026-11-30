@@ -25,6 +25,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import socket
 import threading
 import time
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
@@ -79,6 +80,39 @@ def load_cctv_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
     return {}
 
 
+def save_cctv_config(updates: Dict[str, Any], config_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Safely updates CCTV config on disk and returns redacted endpoint metadata."""
+    path = config_path or LOCAL_CCTV_CONFIG_PATH
+    cfg = load_cctv_config(path)
+    for k, v in updates.items():
+        if v is None:
+            continue
+        cfg[k] = v
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    return {
+        "rtsp_host": str(cfg.get("rtsp_host", "")).strip(),
+        "rtsp_port": int(cfg.get("rtsp_port", 554) or 554),
+        "remote_rtsp_host": str(cfg.get("remote_rtsp_host", "")).strip(),
+        "remote_rtsp_port": int(cfg.get("remote_rtsp_port", cfg.get("rtsp_port", 554)) or 554),
+        "channel": int(cfg.get("channel", 2) or 2),
+    }
+
+
+def _format_rtsp_url(
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    channel: int,
+    subtype: int,
+) -> str:
+    user = urllib.parse.quote(username, safe="")
+    pwd = urllib.parse.quote(password, safe="")
+    auth = f"{user}:{pwd}@" if pwd else f"{user}@"
+    return f"rtsp://{auth}{host}:{port}/cam/realmonitor?channel={channel}&subtype={subtype}"
+
+
 def build_rtsp_url(
     channel: Optional[int] = None,
     subtype: Optional[int] = None,
@@ -98,12 +132,85 @@ def build_rtsp_url(
         raise ValueError("Missing or empty 'rtsp_host' in CCTV configuration.")
 
     port = int(cfg.get("rtsp_port", 554) or 554)
-    user = urllib.parse.quote(str(cfg.get("username", "admin")), safe="")
-    pwd = urllib.parse.quote(str(cfg.get("password", "")), safe="")
     ch = int(channel if channel is not None else cfg.get("channel", 2))
     st = int(subtype if subtype is not None else cfg.get("sub_stream_subtype", 1))
-    auth = f"{user}:{pwd}@" if pwd else f"{user}@"
-    return f"rtsp://{auth}{host}:{port}/cam/realmonitor?channel={ch}&subtype={st}"
+    return _format_rtsp_url(host, port, str(cfg.get("username", "admin")), str(cfg.get("password", "")), ch, st)
+
+
+def build_candidate_rtsp_urls(
+    channel: Optional[int] = None,
+    subtype: Optional[int] = None,
+    config: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """Returns ordered RTSP URL candidates: local LAN host first, then remote DDNS/VPN fallback hosts."""
+    if config is None:
+        env_url = os.getenv("PAIGEN_CCTV_RTSP_URL", "").strip()
+        if env_url and channel is None and subtype is None:
+            return [env_url]
+        cfg = load_cctv_config()
+    else:
+        cfg = config
+
+    ch = int(channel if channel is not None else cfg.get("channel", 2))
+    st = int(subtype if subtype is not None else cfg.get("sub_stream_subtype", 1))
+    user = str(cfg.get("username", "admin"))
+    pwd = str(cfg.get("password", ""))
+    base_port = int(cfg.get("rtsp_port", 554) or 554)
+
+    candidates: List[Tuple[str, int]] = []
+    lan_host = str(cfg.get("rtsp_host", "")).strip()
+    if lan_host:
+        candidates.append((lan_host, base_port))
+
+    rem_host = str(cfg.get("remote_rtsp_host", "")).strip()
+    rem_port = int(cfg.get("remote_rtsp_port", base_port) or base_port)
+    if rem_host:
+        candidates.append((rem_host, rem_port))
+
+    for fb in cfg.get("fallback_hosts") or []:
+        if isinstance(fb, dict):
+            fh = str(fb.get("host", "")).strip()
+            fp = int(fb.get("port", base_port) or base_port)
+        else:
+            fh = str(fb).strip()
+            fp = base_port
+        if fh:
+            candidates.append((fh, fp))
+
+    if not candidates:
+        raise ValueError("Missing or empty 'rtsp_host' in CCTV configuration.")
+
+    seen = set()
+    urls: List[str] = []
+    for h, p in candidates:
+        key = (h, p)
+        if key in seen:
+            continue
+        seen.add(key)
+        urls.append(_format_rtsp_url(h, p, user, pwd, ch, st))
+    return urls
+
+
+def _probe_rtsp_tcp(url: str, timeout_sec: float = 1.2) -> bool:
+    """Fast TCP reachability probe before blocking in OpenCV FFmpeg RTSP open."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = parsed.hostname
+        if not host:
+            return False
+        port = parsed.port or 554
+        with socket.create_connection((host, port), timeout=timeout_sec):
+            return True
+    except Exception:
+        return False
+
+
+def _select_reachable_rtsp_url(urls: List[str], timeout_sec: float = 1.2) -> str:
+    """Selects first TCP-reachable RTSP URL from ordered candidates, defaulting to primary."""
+    for u in urls:
+        if _probe_rtsp_tcp(u, timeout_sec=timeout_sec):
+            return u
+    return urls[0]
 
 
 def _load_owner_bt_macs() -> List[str]:
@@ -142,6 +249,7 @@ class DoorwayTracker:
         self._recent_events: Deque[Dict[str, Any]] = deque(maxlen=200)
         self._frames_processed: int = 0
         self._last_error: str = ""
+        self._active_endpoint: str = ""
         self._bt_last_seen_ts: float = 0.0
         self._bt_last_scan_ts: float = 0.0
         self._bt_cached_present: bool = False
@@ -162,6 +270,7 @@ class DoorwayTracker:
             self._recent_events.clear()
             self._frames_processed = 0
             self._last_error = ""
+            self._active_endpoint = ""
             self._bt_last_seen_ts = 0.0
             self._bt_last_scan_ts = 0.0
             self._bt_cached_present = False
@@ -545,6 +654,40 @@ class RoomSentinel:
         return ev
 
     @classmethod
+    def _open_camera_capture(cls, channel: int, subtype: int = 1, timeout_ms: int = 4000) -> Tuple[Optional[Any], str, str]:
+        """Opens RTSP stream across LAN/remote candidates with fast TCP check and optional webcam fallback."""
+        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
+        ep = ""
+        err = ""
+        try:
+            candidates = build_candidate_rtsp_urls(channel=channel, subtype=subtype)
+            url = _select_reachable_rtsp_url(candidates, timeout_sec=1.2)
+            parsed_u = urllib.parse.urlparse(url)
+            ep = f"{parsed_u.hostname}:{parsed_u.port or 554}" if parsed_u.hostname else ""
+            if _probe_rtsp_tcp(url, timeout_sec=1.4):
+                cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+                cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, timeout_ms)
+                if cap is not None and cap.isOpened():
+                    return cap, ep, ""
+                if cap is not None:
+                    cap.release()
+                err = f"Waiting for RTSP {redact_rtsp_url(url)} reconnect..."
+            else:
+                err = f"RTSP host {ep or redact_rtsp_url(url)} unreachable from current network."
+        except ValueError as exc:
+            err = str(exc)
+
+        cfg = load_cctv_config()
+        if cfg.get("use_webcam_fallback", True):
+            cam_idx = int(cfg.get("webcam_index", 0))
+            wcap = cv2.VideoCapture(cam_idx)
+            if wcap is not None and wcap.isOpened():
+                return wcap, f"webcam:{cam_idx}", ""
+            if wcap is not None:
+                wcap.release()
+        return None, ep, (err or "Camera stream unavailable.")
+
+    @classmethod
     def start(cls, mode: str = "auto", channel: Optional[int] = None) -> Dict[str, Any]:
         if not CV2_OK:
             return {"status": "error", "message": "OpenCV (cv2) is required for RoomSentinel."}
@@ -565,42 +708,17 @@ class RoomSentinel:
             backoff = 1.0
             pending_future = None
             while not cls._stop_event.is_set():
-                url: Any = None
-                try:
-                    url = build_rtsp_url(channel=cls._tracker.channel, subtype=1)
-                except ValueError as exc:
-                    cfg = load_cctv_config()
-                    if cfg.get("use_webcam_fallback", True):
-                        url = int(cfg.get("webcam_index", 0))
-                    else:
-                        with cls._tracker._lock:
-                            cls._tracker._last_error = str(exc)
-                        cls._stop_event.wait(5.0)
-                        continue
-
-                if isinstance(url, int):
-                    cap = cv2.VideoCapture(url)
-                else:
-                    cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
-                    cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 4000)
-
-                if cap is None or not cap.isOpened():
-                    if cap:
-                        cap.release()
-                    cfg = load_cctv_config()
-                    if cfg.get("use_webcam_fallback", True) and not isinstance(url, int):
-                        cap = cv2.VideoCapture(int(cfg.get("webcam_index", 0)))
-
-                    if cap is None or not cap.isOpened():
-                        if cap:
-                            cap.release()
-                        with cls._tracker._lock:
-                            cls._tracker._last_error = f"Waiting for camera {redact_rtsp_url(str(url))} reconnect..."
-                        cls._stop_event.wait(backoff)
-                        backoff = min(8.0, backoff * 2.0)
-                        continue
+                cap, ep, err = cls._open_camera_capture(cls._tracker.channel, subtype=1, timeout_ms=4000)
+                if cap is None:
+                    with cls._tracker._lock:
+                        cls._tracker._active_endpoint = ep
+                        cls._tracker._last_error = err
+                    cls._stop_event.wait(backoff)
+                    backoff = min(8.0, backoff * 2.0)
+                    continue
                 backoff = 1.0
                 with cls._tracker._lock:
+                    cls._tracker._active_endpoint = ep
                     cls._tracker._last_error = ""
                 try:
                     while not cls._stop_event.is_set():
@@ -630,7 +748,29 @@ class RoomSentinel:
         return {"status": "stopped", **cls.get_status()}
 
     @classmethod
+    def configure_remote(
+        cls,
+        remote_host: str = "",
+        remote_port: int = 554,
+        rtsp_host: Optional[str] = None,
+        rtsp_port: Optional[int] = None,
+        config_path: Optional[Path] = None,
+    ) -> Dict[str, Any]:
+        """Saves remote DDNS/VPN fallback host (and optional LAN host) into CCTV config."""
+        updates: Dict[str, Any] = {
+            "remote_rtsp_host": (remote_host or "").strip(),
+            "remote_rtsp_port": int(remote_port or 554),
+        }
+        if rtsp_host is not None and str(rtsp_host).strip():
+            updates["rtsp_host"] = str(rtsp_host).strip()
+        if rtsp_port is not None:
+            updates["rtsp_port"] = int(rtsp_port or 554)
+        meta = save_cctv_config(updates, config_path=config_path)
+        return {"status": "success", **meta}
+
+    @classmethod
     def get_status(cls) -> Dict[str, Any]:
+        cfg = load_cctv_config()
         with cls._tracker._lock:
             return {
                 "active": cls._active,
@@ -639,12 +779,16 @@ class RoomSentinel:
                 "tripwire": dict(cls._tracker.tripwire),
                 "frames_processed": cls._tracker._frames_processed,
                 "last_error": cls._tracker._last_error,
+                "active_endpoint": cls._tracker._active_endpoint,
+                "configured_host": str(cfg.get("rtsp_host", "")).strip(),
+                "remote_host": str(cfg.get("remote_rtsp_host", "")).strip(),
+                "remote_port": int(cfg.get("remote_rtsp_port", cfg.get("rtsp_port", 554)) or 554),
                 "recent_events": list(cls._tracker._recent_events)[:10],
             }
 
     @classmethod
     def get_latest_jpeg(cls, channel: Optional[int] = None, draw_tripwire: bool = True) -> Optional[bytes]:
-        """Returns latest CAM frame (or grabs a fresh RTSP snapshot) with optional tripwire overlay."""
+        """Returns latest CAM frame (or grabs a fresh RTSP snapshot across LAN/remote hosts) with optional tripwire overlay."""
         if not CV2_OK:
             return None
         tr = cls._tracker
@@ -657,30 +801,28 @@ class RoomSentinel:
         frame = cached.copy() if cached is not None else None
         if frame is None:
             try:
-                url: Any = None
-                try:
-                    url = build_rtsp_url(channel=ch, subtype=1)
-                except ValueError:
-                    cfg = load_cctv_config()
-                    if cfg.get("use_webcam_fallback", True):
-                        url = int(cfg.get("webcam_index", 0))
-
-                if isinstance(url, int):
-                    cap = cv2.VideoCapture(url)
-                elif url:
-                    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
-                    cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
-                    cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 3500)
+                cap, ep, err = cls._open_camera_capture(ch, subtype=1, timeout_ms=3500)
+                if cap is None:
+                    with tr._lock:
+                        tr._active_endpoint = ep
+                        tr._last_error = err
+                    return None
+                ok, grabbed = cap.read()
+                cap.release()
+                if ok and grabbed is not None and grabbed.size > 0:
+                    frame = grabbed
+                    with tr._lock:
+                        tr._active_endpoint = ep
+                        tr._last_error = ""
                 else:
-                    cap = None
-
-                if cap and cap.isOpened():
-                    ok, grabbed = cap.read()
-                    cap.release()
-                    if ok and grabbed is not None and grabbed.size > 0:
-                        frame = grabbed
+                    with tr._lock:
+                        tr._active_endpoint = ep
+                        tr._last_error = f"Camera stream {ep} opened but returned no frame."
+                    return None
             except Exception as exc:
-                logger.debug("Snapshot grab failed: %s", exc)
+                logger.debug("Camera snapshot grab failed: %s", exc)
+                with tr._lock:
+                    tr._last_error = f"Camera error: {exc}"
                 return None
 
         if frame is None or frame.size == 0:

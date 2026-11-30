@@ -328,7 +328,7 @@
 
       <div class="card">
         <div class="card-hdr">
-          <span class="card-title">📹 Home CCTV &amp; RoomSentinel</span>
+          <span class="card-title">📹 Home CCTV &amp; RoomSentinel <span id="cctvTransportChip" style="font-size:9px;padding:2px 6px;border-radius:999px;border:1px solid var(--border);color:var(--cyan);vertical-align:middle;">AUTO</span></span>
           <div style="display:flex;gap:6px;align-items:center;">
             <select id="cctvChannelSel" onchange="refreshCctvFrame()" style="background:var(--surface-2);color:#fff;border:1px solid var(--border);border-radius:8px;padding:3px 6px;font-size:10px;">
               <option value="1">CAM 1</option>
@@ -347,7 +347,7 @@
         <div style="position:relative;border-radius:10px;overflow:hidden;border:1px solid var(--border);background:#050505;min-height:150px;display:flex;align-items:center;justify-content:center;">
           <img id="cctvPreviewImg" alt="CCTV Camera View" style="width:100%;height:auto;display:none;object-fit:contain;" />
           <div id="cctvPlaceholder" style="font-size:11px;color:var(--muted);padding:24px 12px;text-align:center;">
-            Tap 📷 Snap or ⚡ Live Cam to view CAM2 doorway feed.
+            Tap 📷 Snap or ⚡ Live Cam to view CAM2 doorway feed (LAN Direct + Render Cloud Relay).
           </div>
         </div>
         <div class="grid-3" style="margin-top:8px;">
@@ -363,6 +363,18 @@
         <div id="sentinelEventsBox" style="font-size:11px;color:var(--muted);margin-top:6px;padding:7px 9px;border:1px solid var(--border);border-radius:10px;background:#080808;">
           Sentinel: Idle (CAM2 doorway tripwire ready).
         </div>
+        <details style="margin-top:8px;font-size:11px;color:var(--muted);">
+          <summary style="cursor:pointer;color:var(--cyan);">Away-From-Home Setup (Render Relay / Remote DDNS)</summary>
+          <div style="margin-top:6px;line-height:1.45;">
+            <b>Best (No Port Forward):</b> Leave home PC/server on home Wi-Fi running <code>run_cloud_uplink.bat</code>; APK auto-relays CAM2 via Render over 4G/5G.<br/>
+            <b>Direct Remote RTSP:</b> Or set router DDNS / Tailscale IP below for automatic failover when away:
+          </div>
+          <div style="display:flex;gap:6px;margin-top:6px;align-items:center;">
+            <input id="cctvRemoteHostInp" class="txt-input" placeholder="DDNS or Tailscale IP" style="flex:1;padding:5px 8px;font-size:11px;" />
+            <input id="cctvRemotePortInp" class="txt-input" value="554" style="width:62px;padding:5px 6px;font-size:11px;" />
+            <button class="btn btn-ghost btn-sm" onclick="saveSentinelRemoteHost()">Save</button>
+          </div>
+        </details>
       </div>
     </section>
 
@@ -2037,12 +2049,32 @@
     let cctvLiveActive = false;
     let cctvTimer = null;
     let sentinelRunning = false;
+    let sentinelLanRetryAfter = 0;
 
-    function getSentinelBase() {
-      if (typeof PC_LAN_IP === 'string' && PC_LAN_IP && PC_LAN_IP !== '127.0.0.1') {
-        return `http://${PC_LAN_IP}:${PC_GW_PORT || 8765}`;
+    function _setCctvTransport(label) {
+      const chip = document.getElementById('cctvTransportChip');
+      if (chip) chip.innerText = label;
+    }
+
+    async function sentinelFetch(path, init = {}) {
+      const isDirectLanServer = SERVER_URL.startsWith('http://');
+      const hasLanIp = typeof PC_LAN_IP === 'string' && PC_LAN_IP && PC_LAN_IP !== '127.0.0.1';
+      if (!isDirectLanServer && hasLanIp && Date.now() >= sentinelLanRetryAfter) {
+        const lanBase = `http://${PC_LAN_IP}:${PC_GW_PORT || 8765}`;
+        try {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 1400);
+          const res = await fetch(`${lanBase}${path}`, { ...init, signal: ctrl.signal });
+          clearTimeout(tid);
+          _setCctvTransport('LAN DIRECT');
+          return res;
+        } catch (e) {
+          sentinelLanRetryAfter = Date.now() + 25000;
+        }
       }
-      return SERVER_URL;
+      const res = await fetch(`${SERVER_URL}${path}`, init);
+      _setCctvTransport(isDirectLanServer ? 'LAN DIRECT' : 'RENDER RELAY');
+      return res;
     }
 
     async function refreshCctvFrame() {
@@ -2050,10 +2082,12 @@
       const img = document.getElementById('cctvPreviewImg');
       const ph = document.getElementById('cctvPlaceholder');
       const ch = chEl ? chEl.value : '2';
-      const base = getSentinelBase();
       try {
-        const res = await fetch(`${base}/api/sentinel/frame?ch=${encodeURIComponent(ch)}&overlay=1&t=${Date.now()}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const res = await sentinelFetch(`/api/sentinel/frame?ch=${encodeURIComponent(ch)}&overlay=1&watch=1&t=${Date.now()}`);
+        if (!res.ok) {
+          const msg = await res.text().catch(() => `HTTP ${res.status}`);
+          throw new Error(msg || `HTTP ${res.status}`);
+        }
         const blob = await res.blob();
         const objUrl = URL.createObjectURL(blob);
         if (img) {
@@ -2065,8 +2099,9 @@
         if (ph) ph.style.display = 'none';
       } catch (e) {
         if (ph && (!img || img.style.display === 'none')) {
-          ph.innerText = 'CAM stream unreachable — ensure PC Gateway is online on same Wi-Fi.';
+          ph.innerText = `CCTV offline (${e.message || 'unreachable'}). Keep home server on with run_cloud_uplink.bat or set DDNS/VPN.`;
         }
+        refreshSentinelStatus();
       }
     }
 
@@ -2091,17 +2126,28 @@
     async function refreshSentinelStatus() {
       const box = document.getElementById('sentinelEventsBox');
       const btn = document.getElementById('btnSentinelToggle');
+      const rhInp = document.getElementById('cctvRemoteHostInp');
+      const rpInp = document.getElementById('cctvRemotePortInp');
       try {
-        const res = await fetch(`${getSentinelBase()}/api/sentinel/status`);
+        const res = await sentinelFetch(`/api/sentinel/status`);
         if (!res.ok) return;
         const st = await res.json();
         sentinelRunning = !!st.active;
         if (btn) btn.innerText = sentinelRunning ? '🛡 Sentinel: ON' : '🛡 Sentinel: OFF';
+        if (st.pc_online === false) _setCctvTransport('HOME PC OFFLINE');
+        if (rhInp && document.activeElement !== rhInp && st.remote_host !== undefined) {
+          rhInp.value = st.remote_host || '';
+        }
+        if (rpInp && document.activeElement !== rpInp && st.remote_port) {
+          rpInp.value = String(st.remote_port);
+        }
+        const errLine = st.last_error ? `\nNote: ${st.last_error}` : '';
+        const epLine = st.active_endpoint ? ` • ${st.active_endpoint}` : '';
         const ev = (st.recent_events && st.recent_events[0])
           ? `\nLast: [${st.recent_events[0].action}] ${st.recent_events[0].message}`
           : '';
         if (box) {
-          box.innerText = `Sentinel: ${sentinelRunning ? 'ACTIVE' : 'IDLE'} • CAM${st.channel || 2} [${st.mode}] • Frames: ${st.frames_processed || 0}${ev}`;
+          box.innerText = `Sentinel: ${sentinelRunning ? 'ACTIVE' : 'IDLE'} • CAM${st.channel || 2} [${st.mode || 'auto'}]${epLine} • Frames: ${st.frames_processed || 0}${ev}${errLine}`;
         }
       } catch (e) {}
     }
@@ -2111,7 +2157,7 @@
       const mode = (document.getElementById('cctvModeSel') || {}).value || 'auto';
       const action = sentinelRunning ? 'stop' : 'start';
       try {
-        await fetch(`${getSentinelBase()}/api/sentinel/control`, {
+        await sentinelFetch(`/api/sentinel/control`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action, mode, channel: ch }),
@@ -2124,7 +2170,7 @@
     async function setSentinelMode() {
       const mode = (document.getElementById('cctvModeSel') || {}).value || 'auto';
       try {
-        await fetch(`${getSentinelBase()}/api/sentinel/control`, {
+        await sentinelFetch(`/api/sentinel/control`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'set_mode', mode }),
@@ -2139,11 +2185,27 @@
       if (lbl) lbl.innerText = `${pct}%`;
       const lineY = Math.max(0.10, Math.min(0.90, Number(pct) / 100.0));
       try {
-        await fetch(`${getSentinelBase()}/api/sentinel/control`, {
+        await sentinelFetch(`/api/sentinel/control`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'set_tripwire', line_y: lineY }),
         });
+        refreshCctvFrame();
+      } catch (e) {}
+    }
+
+    async function saveSentinelRemoteHost() {
+      const rh = ((document.getElementById('cctvRemoteHostInp') || {}).value || '').trim();
+      const rp = parseInt((document.getElementById('cctvRemotePortInp') || {}).value || '554', 10) || 554;
+      const box = document.getElementById('sentinelEventsBox');
+      try {
+        const res = await sentinelFetch(`/api/sentinel/control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'set_remote', remote_host: rh, remote_port: rp }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (box) box.innerText = res.ok ? `Saved remote RTSP fallback: ${rh || '(cleared)'}:${rp}` : (data.message || 'Could not save remote host.');
         refreshCctvFrame();
       } catch (e) {}
     }

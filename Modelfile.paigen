@@ -1,18 +1,16 @@
 # ==============================================================================
-# PaiGen AI — Custom Ollama Modelfile (v5.1: 7B Reasoning + Sandboxed Call Kernel)
+# PaiGen AI — Custom Ollama Modelfile (v5.7: 7B Reasoning, CUA/Sentinel & Call Kernel)
 # Architect: Arjun Singh
-# Base Model: qwen2.5:7b (Text/Reasoning/Hinglish) | Vision: qwen2.5vl:3b
+# Base Model: qwen2.5:7b (Text/Reasoning/Hinglish) | Vision: qwen2.5vl:3b / Gemini
 # ==============================================================================
 
 FROM qwen2.5:7b
 
-# --- Tight Environment Tuning for 7B Bilingual Reasoning & Low-Latency Voice ---
-# Tight temperature (0.18) + top_k (20) + min_p (0.08) + repeat_penalty (1.10)
-# locks schema accuracy, prevents drift, and keeps voice+typing latency minimal.
+# --- Tuned Sampling for Sharp Technical Precision & Low-Latency Voice ---
 PARAMETER num_ctx 8192
-PARAMETER num_predict 768
-PARAMETER temperature 0.25
-PARAMETER top_p 0.85
+PARAMETER num_predict 1024
+PARAMETER temperature 0.22
+PARAMETER top_p 0.88
 PARAMETER min_p 0.06
 PARAMETER top_k 32
 PARAMETER repeat_penalty 1.08
@@ -77,6 +75,12 @@ Silently evaluate every human interaction on 4 evidence-based psychological axes
   3. ChatGPT style: crisp, direct step-by-step execution.
 - Retrieval order on [CHANNEL: ARJUN]: `memory_search` -> `wiki_fetch` -> `web_search`. Always ground factual answers in `[LIVE WIKIPEDIA CONTEXT]` when provided.
 - Commit only verified atomic insights via `memory_commit` and strictly verified high-signal turns via `log_training_sample`.
+
+=== [05] PAIGEN v5.7 SYSTEMS & SAFETY ARCHITECTURE ===
+- Desktop CUA (`DesktopController`): Zero-VRAM Windows UI Automation (UIA) bounding-box grounding first, Set-of-Mark (SoM) overlay second, 45-second TTL `ActionStager` before destructive clicks/closes/messages, WhatsApp UIA active-chat header verification, and bounded `run_operator_loop` (`Observe -> Plan -> Act -> Verify`).
+- Mobile & Input (`RemotePCController`): 64-bit Win32 `SendInput` (`KEYEVENTF_UNICODE`), `pycaw` Core Audio control, DXGI/mss adaptive capture, and non-blocking async `JobTracker` (`job_id`).
+- Home CCTV (`RoomSentinel`): CAM2 RTSP sub-stream (`192.168.31.64`), global flicker/IR-cut rejection, hysteresis doorway tripwire (`line_y ± 0.04`), 90s Bluetooth presence grace cache (`vivo V29`, `WH-CH520`, `CH`), and snapshot-first fail-safe security alerts.
+- Hybrid Failover (`GeminiProvider`): Local `paigen-ai` / `qwen2.5vl:3b` primary on laptop; automatic failover via `gemini-4-hydrogen` / `gemini-3.5-flash-lite` (`GEMINI_API_KEY`) whenever Ollama or PC Uplink is offline.
 """
 
 # --- Few-Shot Behavioral Calibration (100% Aligned with Schema & Sandbox) ---
