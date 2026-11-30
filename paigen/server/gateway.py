@@ -274,6 +274,9 @@ MOBILE_HTML = """<!DOCTYPE html>
       <div class="chip" onclick="quickQuery('analyze my screen')">👁️ Read Active Window</div>
       <div class="chip" onclick="quickQuery('take screenshot')">📸 Screenshot</div>
       <div class="chip" onclick="sendAction('mute')">🔇 Mute PC</div>
+      <div class="chip" onclick="quickQuery('arm security')">🛡️ Arm Sentry</div>
+      <div class="chip" onclick="quickQuery('disarm security')">🔓 Disarm</div>
+      <div class="chip" onclick="quickQuery('sound siren')">🚨 Sound Siren</div>
     </div>
 
     <!-- Live Conversation Hub -->
@@ -1162,6 +1165,62 @@ async def cors_middleware(request: web.Request, handler):
     return resp
 
 
+# ─── Home Security Sentinel Handlers ──────────────────────────────────────────
+
+async def handle_security_status(request: web.Request) -> web.Response:
+    """Returns current Home Sentinel state, latest snapshots, and perimeter status."""
+    from paigen.security.home_sentinel import HomeSentinel
+    sentinel = HomeSentinel.get_instance()
+    return web.json_response(sentinel.get_status())
+
+
+async def handle_security_arm(request: web.Request) -> web.Response:
+    """Remotely arms the optical and acoustic security sentinel."""
+    from paigen.security.home_sentinel import HomeSentinel
+    sentinel = HomeSentinel.get_instance()
+    sentinel.arm(reason="Remote command via mobile gateway API")
+    await broadcast_ws_event("SECURITY_STATE_CHANGED", sentinel.get_status())
+    return web.json_response({"status": "success", "message": "PaiGen Sentinel ARMED", "data": sentinel.get_status()})
+
+
+async def handle_security_disarm(request: web.Request) -> web.Response:
+    """Remotely disarms the security sentinel."""
+    from paigen.security.home_sentinel import HomeSentinel
+    sentinel = HomeSentinel.get_instance()
+    sentinel.disarm(reason="Remote command via mobile gateway API")
+    await broadcast_ws_event("SECURITY_STATE_CHANGED", sentinel.get_status())
+    return web.json_response({"status": "success", "message": "PaiGen Sentinel DISARMED", "data": sentinel.get_status()})
+
+
+async def handle_security_siren(request: web.Request) -> web.Response:
+    """Manually triggers the active deterrence alarm siren."""
+    from paigen.security.home_sentinel import HomeSentinel
+    sentinel = HomeSentinel.get_instance()
+    loop = asyncio.get_event_loop()
+    await loop.run_in_executor(None, sentinel.sound_siren, 4)
+    return web.json_response({"status": "success", "message": "Deterrence siren triggered"})
+
+
+async def handle_security_snapshots(request: web.Request) -> web.Response:
+    """Returns list of recent security snapshots."""
+    from paigen.security.home_sentinel import HomeSentinel
+    sentinel = HomeSentinel.get_instance()
+    limit = int(request.query.get("limit", 20))
+    return web.json_response({"status": "success", "snapshots": sentinel.list_snapshots(limit=limit)})
+
+
+async def handle_security_snapshot_file(request: web.Request) -> web.Response:
+    """Serves a specific forensic security JPEG snapshot."""
+    from paigen.security.home_sentinel import SNAPSHOT_DIR
+    filename = request.match_info.get("filename", "")
+    target = (SNAPSHOT_DIR / filename).resolve()
+    if not target.exists() or not str(target).startswith(str(SNAPSHOT_DIR.resolve())):
+        return web.Response(text="Snapshot not found", status=404)
+    with open(target, "rb") as f:
+        data = f.read()
+    return web.Response(body=data, content_type="image/jpeg")
+
+
 def create_gateway_app() -> web.Application:
     app = web.Application(client_max_size=32 * 1024 * 1024, middlewares=[cors_middleware])
     app.router.add_get("/", handle_root)
@@ -1191,6 +1250,13 @@ def create_gateway_app() -> web.Application:
     app.router.add_post("/api/audio/bridge/start", handle_audio_bridge_start)
     app.router.add_post("/api/audio/bridge/stop", handle_audio_bridge_stop)
     app.router.add_post("/api/audio/bridge/test_speak", handle_audio_bridge_test_speak)
+    # Home Security Sentinel Routes
+    app.router.add_get("/api/security/status", handle_security_status)
+    app.router.add_post("/api/security/arm", handle_security_arm)
+    app.router.add_post("/api/security/disarm", handle_security_disarm)
+    app.router.add_post("/api/security/siren", handle_security_siren)
+    app.router.add_get("/api/security/snapshots", handle_security_snapshots)
+    app.router.add_get("/api/security/snapshots/{filename}", handle_security_snapshot_file)
     return app
 
 

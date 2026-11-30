@@ -786,7 +786,36 @@ class RemotePCController:
         is_question = bool(QUESTION_PREFIX_RE.match(q_clean)) or q_clean.endswith("?")
 
         if not is_question:
-            # Tier 1: Explicit imperative OS actions only
+            # Tier 1: Explicit imperative OS & Security actions
+            if any(w in low for w in ("arm security", "arm sentinel", "activate sentry", "arm sentry")):
+                from paigen.security.home_sentinel import HomeSentinel
+                sentinel = HomeSentinel.get_instance()
+                sentinel.arm(reason="Remote command from mobile")
+                return {"status": "success", "reply": "PaiGen Home Sentinel is now ARMED. Optical motion perimeter active.", "action": "arm_security", "details": sentinel.get_status()}
+
+            if any(w in low for w in ("disarm security", "disarm sentinel", "deactivate sentry", "disarm sentry")):
+                from paigen.security.home_sentinel import HomeSentinel
+                sentinel = HomeSentinel.get_instance()
+                sentinel.disarm(reason="Remote command from mobile")
+                return {"status": "success", "reply": "PaiGen Home Sentinel DISARMED. Welcome back, Arjun.", "action": "disarm_security", "details": sentinel.get_status()}
+
+            if any(w in low for w in ("security status", "sentry status", "sentinel status")):
+                from paigen.security.home_sentinel import HomeSentinel
+                sentinel = HomeSentinel.get_instance()
+                st = sentinel.get_status()
+                return {
+                    "status": "success",
+                    "reply": f"Home Sentinel is {st['state']}. Total snapshots: {st['total_snapshots']}.",
+                    "action": "security_status",
+                    "details": st,
+                }
+
+            if any(w in low for w in ("sound siren", "trigger alarm", "sound alarm")):
+                from paigen.security.home_sentinel import HomeSentinel
+                sentinel = HomeSentinel.get_instance()
+                threading.Thread(target=sentinel.sound_siren, args=(4,), daemon=True).start()
+                return {"status": "success", "reply": "Intruder deterrence siren triggered for 4 seconds.", "action": "siren"}
+
             if LOCK_CMD_RE.search(low):
                 lock_res = self.lock_workstation()
                 ok = lock_res.get("status") == "success"

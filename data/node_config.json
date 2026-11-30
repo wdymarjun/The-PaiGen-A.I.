@@ -30,5 +30,18 @@
     "allow_remote_pc_control": true,
     "live_screen_stream": true,
     "telephony_guardian": true
+  },
+  "home_security": {
+    "enabled": true,
+    "auto_arm_on_bluetooth_departure": true,
+    "departure_grace_seconds": 30,
+    "motion_sensitivity": "medium",
+    "motion_min_area_pixels": 2500,
+    "camera_index": 0,
+    "deterrence_voice_warning": true,
+    "deterrence_siren_enabled": true,
+    "lock_workstation_on_breach": true,
+    "snapshot_dir": "data/security_snapshots",
+    "max_stored_snapshots": 100
   }
 }
