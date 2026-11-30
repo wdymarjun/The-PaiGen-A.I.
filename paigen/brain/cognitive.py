@@ -145,12 +145,18 @@ class CognitiveBrain:
                 "Engage naturally in English, Hindi, or Hinglish as appropriate to the context."
             )
 
-        # Retrieve live ML Psychological Profiling for the current utterance
+        # Retrieve live ML Psychological Profiling for the current utterance (fused with perception signals)
         psych_block = ""
         if user_query:
             try:
                 from paigen.brain.psychology import PsychologicalEngine
-                prof = PsychologicalEngine.get_instance().analyze(user_query, speaker_role=ctx.user_name)
+                prof = PsychologicalEngine.get_instance().analyze(
+                    user_query,
+                    speaker_role=ctx.user_name,
+                    perception_signals=ctx.perception_signals,
+                    continuous_work_mins=ctx.continuous_work_mins,
+                    consecutive_errors=ctx.consecutive_errors,
+                )
                 psych_block = f"\n{prof.prompt_directive}\n"
             except Exception as e:
                 logger.debug(f"Psychology engine profiling skipped: {e}")
@@ -258,9 +264,12 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
             from concurrent.futures import ThreadPoolExecutor
             from paigen.brain.autolearner import wiki_fetch
 
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                fut = pool.submit(wiki_fetch, q, 2)
+            pool = ThreadPoolExecutor(max_workers=1)
+            fut = pool.submit(wiki_fetch, q, 2)
+            try:
                 summary = fut.result(timeout=1.5)
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
             if summary and not summary.startswith("Wikipedia lookup error") and not summary.startswith("No topic"):
                 return f"[LIVE WIKIPEDIA CONTEXT]: {summary[:550]}"
         except Exception:
@@ -476,8 +485,16 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
         messages = self._prepare_messages(user_input, ctx)
 
         # Autonomous Research & Tool Engine Integration (AutoLearner)
+        # Skip web/wiki search hijack when prompt carries live Camera/Screen perception or asks about physical surroundings
+        low_in = user_input.lower()
+        is_live_perception = (
+            "[live camera" in low_in
+            or "[live screen" in low_in
+            or "[live camera & mic" in low_in
+            or any(v in low_in for v in ("in my hand", "on my screen", "look at me", "my face", "behind me", "looking at"))
+        )
         research_keywords = ("search", "wiki", "look up", "find", "who was", "what is", "remember", "learn", "latest", "benchmark")
-        if any(w in user_input.lower() for w in research_keywords):
+        if not is_live_perception and any(w in low_in for w in research_keywords):
             try:
                 from paigen.brain.autolearner import ask_paigen
                 tool_res = ask_paigen(
@@ -554,8 +571,16 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
         messages = self._prepare_messages(user_input, ctx)
 
         # Autonomous Research & Tool Engine Integration (AutoLearner)
+        # Skip web/wiki search hijack when prompt carries live Camera/Screen perception or asks about physical surroundings
+        low_in = user_input.lower()
+        is_live_perception = (
+            "[live camera" in low_in
+            or "[live screen" in low_in
+            or "[live camera & mic" in low_in
+            or any(v in low_in for v in ("in my hand", "on my screen", "look at me", "my face", "behind me", "looking at"))
+        )
         research_keywords = ("search", "wiki", "look up", "find", "who was", "what is", "remember", "learn", "latest", "benchmark")
-        if any(w in user_input.lower() for w in research_keywords):
+        if not is_live_perception and any(w in low_in for w in research_keywords):
             try:
                 from paigen.brain.autolearner import ask_paigen
                 tool_res = ask_paigen(
@@ -566,7 +591,8 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
                 )
                 if tool_res and not tool_res.startswith("[Local Model Offline]"):
                     self.db.add_message(ctx.session_id, "assistant", tool_res)
-                    return tool_res
+                    yield tool_res
+                    return
             except Exception as e:
                 logger.debug(f"AutoLearner routing exception ({e}), falling back to direct chat.")
 

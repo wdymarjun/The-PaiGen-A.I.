@@ -91,12 +91,24 @@ class PsychologicalEngine:
             cls._instance = cls()
         return cls._instance
 
-    def analyze(self, text: str, speaker_role: str = "caller", preferred_lang: str = "auto") -> PsychologicalProfile:
+    def analyze(
+        self,
+        text: str,
+        speaker_role: str = "caller",
+        preferred_lang: str = "auto",
+        perception_signals: Optional[List[str]] = None,
+        continuous_work_mins: Optional[int] = None,
+        consecutive_errors: int = 0,
+        voice_arousal_bias: float = 0.0,
+    ) -> PsychologicalProfile:
         """
         Generates a complete ML + cognitive psychological profile for an utterance.
+        Fuses optional live Camera perception cues and Mic acoustic arousal bias.
         `speaker_role`: 'caller' (incoming phone call) or 'arjun' (primary user).
         """
         pred = self.ml.predict(text or "")
+        if voice_arousal_bias:
+            pred["arousal"] = round(max(0.0, min(1.0, float(pred["arousal"]) + float(voice_arousal_bias))), 3)
         state = pred["psych_state"]
         meta = STRATEGY_MAP.get(state, STRATEGY_MAP["CALM_NEUTRAL"])
 
@@ -114,6 +126,9 @@ class PsychologicalEngine:
             CognitiveStateInput(
                 user_text=text or "",
                 hour_of_day=datetime.now().hour,
+                continuous_work_mins=max(0, int(continuous_work_mins or 0)),
+                consecutive_errors=max(0, int(consecutive_errors or 0)),
+                perception_signals=list(perception_signals or []),
             )
         )
         active_model_names = [m.name for m in diagnosis.active_models]

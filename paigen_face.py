@@ -14,9 +14,11 @@ Launch: python paigen_face.py
 """
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from ctypes import wintypes
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -34,6 +36,8 @@ from typing import List, Optional, Tuple
 import urllib.request
 import urllib.error
 import webbrowser
+
+_WHISPER_AVAILABLE = importlib.util.find_spec("whisper") is not None
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 OLLAMA_URL      = os.getenv("PAIGEN_OLLAMA_URL",    "http://127.0.0.1:11434")
@@ -53,13 +57,15 @@ CLAP_MIN_RMS       = 0.015
 from paigen.senses.desktop_controller import DesktopController
 from paigen.senses.voice_engine import VoiceEngine, clean_text_for_speech
 from paigen.brain.cognitive import CognitiveBrain, TelemetryContext
+from paigen.core.multimodal_fusion import MultimodalAffectFusion, extract_acoustic_features
 from paigen.database.sqlite_store import SQLiteWALStore
 
-# Initialize unified SQLite persistence, Voice Engine, and Cognitive Brain
+# Initialize unified SQLite persistence, Voice Engine, Multimodal Affect Fusion, and Cognitive Brain
 db_store = SQLiteWALStore()
 brain = CognitiveBrain(model_name=CHAT_MODEL, ollama_base_url=OLLAMA_URL, db_store=db_store)
 telemetry = TelemetryContext(user_name="Arjun", session_id="face_gui_session")
 voice_engine = VoiceEngine.get_instance()
+multimodal_fusion = MultimodalAffectFusion(ema_alpha=0.35, window_size=30)
 
 # ─── Optional dependencies ────────────────────────────────────────────────────
 try:
@@ -233,12 +239,17 @@ class PaiState:
     status_line:           str        = "PaiGen online"
     motion_score:          float      = 0.0
     detected_user_emotion: str        = ""
+    face_detected:         bool       = False
+    latest_frame_b64:      str        = ""
+    latest_frame_ts:       float      = 0.0
+    last_spoke_end_ts:     float      = 0.0
     speaking:              bool       = False
     clap_detected:         bool       = False
     camera_enabled:        bool       = field(default_factory=lambda: os.getenv("PAIGEN_CAMERA_ENABLED", "0").lower() in ("1", "true", "yes"))
     mic_enabled:           bool       = field(default_factory=lambda: os.getenv("PAIGEN_MIC_ENABLED", "0").lower() in ("1", "true", "yes"))
 
 state   = PaiState()
+frame_lock = threading.Lock()
 tts_q   = queue.Queue()
 chat_q  = queue.Queue()
 ui_msg_q= queue.Queue()
@@ -295,6 +306,7 @@ def _tts_worker():
 
         def on_end():
             state.speaking = False
+            state.last_spoke_end_ts = time.time()
             _set_emotion(Emotion.HAPPY)
 
         voice_engine.speak(text, on_start=on_start, on_end=on_end)
@@ -359,12 +371,70 @@ def _ollama_vision(b64: str, question: str, timeout: int = 60) -> str:
     except Exception as e:
         return f"[vision offline: {e}]"
 
+def _sync_telemetry_from_fusion() -> str:
+    """Synchronizes smoothed Camera + Mic multimodal state into TelemetryContext."""
+    snap = multimodal_fusion.get_snapshot()
+    telemetry.inferred_valence = snap.smoothed_valence
+    telemetry.inferred_arousal = snap.smoothed_arousal
+    telemetry.inferred_fatigue = snap.inferred_fatigue
+    telemetry.is_deep_focus = snap.is_deep_focus
+    telemetry.telemetry_confidence = snap.telemetry_confidence
+    telemetry.perception_signals = list(snap.perception_signals)
+    return snap.prompt_context
+
+
+def _apply_vision_description(desc: str, face_detected: bool, motion: float) -> None:
+    """Parses VLM expression + scene output into EMA MultimodalAffectFusion & NeonFace."""
+    state.vision_description = desc
+    detected = "neutral"
+    if "[EMOTION:" in desc:
+        try:
+            detected = desc.split("[EMOTION:")[1].split("]")[0].strip().lower()
+        except Exception:
+            pass
+    else:
+        for e in ("happy", "smiling", "excited", "sad", "tired", "surprised", "focused", "angry", "confused"):
+            if e in desc.lower():
+                detected = e
+                break
+
+    state.detected_user_emotion = detected
+    snap = multimodal_fusion.ingest_visual(
+        expression=detected,
+        scene_summary=desc,
+        face_detected=face_detected,
+        motion_score=motion,
+    )
+    _sync_telemetry_from_fusion()
+    em_map = {
+        "HAPPY": Emotion.HAPPY,
+        "EXCITED": Emotion.EXCITED,
+        "SAD": Emotion.SAD,
+        "SURPRISED": Emotion.SURPRISED,
+        "THINKING": Emotion.THINKING,
+    }
+    _set_emotion(em_map.get(snap.recommended_face_emotion, Emotion.IDLE))
+
+
 # ─── Camera worker ────────────────────────────────────────────────────────────
 def _camera_worker():
     if not CV2_OK:
         return
     cap = None
     prev_gray = None
+    last_buf_ts = 0.0
+    vision_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paigen-cam-vlm")
+    vision_future = None
+    face_cascade = None
+    try:
+        casc_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+        if os.path.exists(casc_path):
+            fc = cv2.CascadeClassifier(casc_path)
+            if not fc.empty():
+                face_cascade = fc
+    except Exception:
+        face_cascade = None
+
     while True:
         # 1. Immediate off switch & hardware release
         if not state.camera_enabled:
@@ -372,6 +442,10 @@ def _camera_worker():
                 cap.release()
                 cap = None
                 prev_gray = None
+                state.face_detected = False
+                with frame_lock:
+                    state.latest_frame_b64 = ""
+                    state.latest_frame_ts = 0.0
             time.sleep(0.2)
             continue
 
@@ -388,14 +462,22 @@ def _camera_worker():
 
         ok, frame = cap.read()
         if not ok or frame is None:
-            time.sleep(0.2); continue
+            time.sleep(0.2)
+            continue
 
-        # Motion
+        # Mean-normalized motion (rejects uniform room light/exposure flicker)
         small = cv2.resize(frame, (160, 120))
-        gray  = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (9,9), 0)
+        gray = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (9, 9), 0)
         motion = 0.0
-        if prev_gray is not None:
-            motion = float(cv2.absdiff(prev_gray, gray).mean())
+        had_prev = prev_gray is not None
+        if had_prev:
+            g_f = gray.astype("float32")
+            p_f = prev_gray.astype("float32")
+            mean_shift = abs(float(g_f.mean() - p_f.mean()))
+            raw_diff = cv2.absdiff((p_f - float(p_f.mean())), (g_f - float(g_f.mean())))
+            motion = float(raw_diff.mean())
+            if mean_shift > 32.0 and motion < (MOTION_THRESH * 0.6):
+                motion = 0.0
             state.motion_score = motion
             if motion > MOTION_THRESH and state.emotion == Emotion.SLEEPING:
                 _set_emotion(Emotion.SURPRISED)
@@ -403,53 +485,80 @@ def _camera_worker():
                 ui_msg_q.put("👋 PaiGen senses you — waking up!")
         prev_gray = gray
 
-        # Vision glance: only glances when user has moved or recently interacted
+        # Zero-AI OpenCV Haar face check & smooth gaze tracking
+        face_detected = False
+        if face_cascade is not None:
+            try:
+                faces = face_cascade.detectMultiScale(gray, scaleFactor=1.18, minNeighbors=4, minSize=(22, 22))
+                if len(faces) > 0:
+                    face_detected = True
+                    fx, fy, fw, fh = max(faces, key=lambda r: r[2] * r[3])
+                    cx_norm = (fx + fw * 0.5) / 160.0
+                    cy_norm = (fy + fh * 0.5) / 120.0
+                    state.pupil_tx = max(-8.0, min(8.0, (cx_norm - 0.5) * 14.0))
+                    state.pupil_ty = max(-6.0, min(6.0, (cy_norm - 0.5) * 10.0))
+            except Exception:
+                pass
+        state.face_detected = face_detected
+
         now = time.time()
-        has_motion = motion > (MOTION_THRESH * 0.7) if prev_gray is not None else False
-        is_active = (now - state.last_interaction < 30.0) or has_motion
-        if (now - state.last_vision_time > VISION_INTERVAL
-                and state.emotion not in (Emotion.SLEEPING, Emotion.SPEAKING)
-                and is_active):
-            state.last_vision_time = now
-            _set_emotion(Emotion.CURIOUS)
-            ok2, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 72])
+        # Keep volatile in-RAM JPEG updated for instant voice/chat camera queries (zero disk writes)
+        if now - last_buf_ts >= 0.45:
+            ok2, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
             if ok2:
-                b64 = base64.b64encode(buf.tobytes()).decode("ascii")
-                desc = _ollama_vision(b64,
-                    "1. What single emotion word best describes the person's facial expression "
-                    "(happy/smiling/sad/tired/focused/surprised/neutral/excited/angry)? "
-                    "2. One sentence scene description. "
-                    "Reply format: [EMOTION: word] description.")
-                state.vision_description = desc
+                b64_now = base64.b64encode(buf.tobytes()).decode("ascii")
+                with frame_lock:
+                    state.latest_frame_b64 = b64_now
+                    state.latest_frame_ts = now
+                last_buf_ts = now
 
-                # Parse
-                detected = "neutral"
-                if "[EMOTION:" in desc:
-                    try:
-                        detected = desc.split("[EMOTION:")[1].split("]")[0].strip().lower()
-                    except Exception:
-                        pass
-                else:
-                    for e in ("happy","smiling","excited","sad","tired","surprised","focused","angry","confused"):
-                        if e in desc.lower():
-                            detected = e; break
+        # Collect finished async VLM glance without stalling frame loop
+        if vision_future is not None and vision_future.done():
+            try:
+                desc, v_face, v_motion = vision_future.result()
+                if desc and not desc.startswith("[vision offline"):
+                    _apply_vision_description(desc, face_detected=v_face, motion=v_motion)
+            except Exception:
+                pass
+            vision_future = None
 
-                state.detected_user_emotion = detected
-
-                # Mirror emotion
-                em_map = {
-                    "happy": Emotion.HAPPY, "smiling": Emotion.HAPPY,
-                    "excited": Emotion.EXCITED,
-                    "sad": Emotion.SAD, "tired": Emotion.SAD,
-                    "surprised": Emotion.SURPRISED,
-                    "focused": Emotion.THINKING, "confused": Emotion.THINKING,
-                    "angry": Emotion.CURIOUS,
-                }
-                _set_emotion(em_map.get(detected, Emotion.IDLE))
+        # Periodic non-blocking VLM glance only when user/motion present
+        has_motion = motion > (MOTION_THRESH * 0.7) if had_prev else False
+        is_active = face_detected or (now - state.last_interaction < 30.0) or has_motion
+        if (
+            vision_future is None
+            and (now - state.last_vision_time > VISION_INTERVAL)
+            and state.emotion not in (Emotion.SLEEPING, Emotion.SPEAKING)
+            and is_active
+        ):
+            with frame_lock:
+                b64_snap = state.latest_frame_b64
+            if b64_snap:
+                state.last_vision_time = now
+                _set_emotion(Emotion.CURIOUS)
+                vision_future = vision_pool.submit(
+                    lambda img_b64, f_ok, mot: (
+                        _ollama_vision(
+                            img_b64,
+                            "1. What single emotion word best describes the person's facial expression "
+                            "(happy/smiling/sad/tired/focused/surprised/neutral/excited/angry)? "
+                            "2. One concise factual sentence of what is visible (posture, objects, surroundings). "
+                            "Reply format: [EMOTION: word] description.",
+                        ),
+                        f_ok,
+                        mot,
+                    ),
+                    b64_snap,
+                    face_detected,
+                    motion,
+                )
 
         # Auto-sleep
-        if (now - state.last_interaction > SLEEP_AFTER
-                and state.emotion not in (Emotion.SLEEPING, Emotion.SPEAKING)):
+        if (
+            now - state.last_interaction > SLEEP_AFTER
+            and not face_detected
+            and state.emotion not in (Emotion.SLEEPING, Emotion.SPEAKING)
+        ):
             _set_emotion(Emotion.SLEEPING)
 
         time.sleep(0.07)
@@ -559,17 +668,29 @@ def _mic_worker():
         r.adjust_for_ambient_noise(src, duration=1.2)
         state.status_line = "Mic ready"
 
+    was_mic_muted = True
     while True:
         # Explicit opt-in: do not listen or stream audio if mic is muted
         if not state.mic_enabled:
+            was_mic_muted = True
             state.is_listening = False
             state.is_analyzing_voice = False
             time.sleep(0.2)
             continue
 
-        # Don't listen while PaiGen is speaking its own voice (avoids echo loop)
-        if state.speaking:
-            time.sleep(0.3)
+        # Re-calibrate noise floor briefly whenever mic transitions unmuted
+        if was_mic_muted:
+            try:
+                with mic as src:
+                    state.status_line = "Calibrating mic..."
+                    r.adjust_for_ambient_noise(src, duration=0.45)
+            except Exception:
+                pass
+            was_mic_muted = False
+
+        # Don't listen while PaiGen is speaking or within 0.45s speaker echo tail
+        if state.speaking or (time.time() - state.last_spoke_end_ts) < 0.45:
+            time.sleep(0.2)
             continue
 
         with mic as src:
@@ -588,6 +709,17 @@ def _mic_worker():
                 time.sleep(0.5)
                 continue
 
+        # Reject near-silent background noise before wasting STT compute
+        raw_16k = b""
+        try:
+            raw_16k = audio.get_raw_data(convert_rate=16000, convert_width=2)
+            pre_ac = extract_acoustic_features(raw_16k, 16000, "")
+            if pre_ac["rms_energy"] < 0.012 and pre_ac["peak_rms"] < 0.035:
+                state.is_listening = False
+                continue
+        except Exception:
+            pass
+
         state.is_listening = False
         state.is_analyzing_voice = True
         state.status_line = "Analyzing voice & understanding..."
@@ -596,9 +728,9 @@ def _mic_worker():
         text = None
         voice_backend = os.getenv("PAIGEN_VOICE_BACKEND", "auto").lower()
 
-        # 1. Local offline speech-to-text ONLY (Whisper / Vosk / Sphinx)
+        # 1. Local offline speech-to-text ONLY (Whisper if installed -> Vosk -> Sphinx)
         # STRICT PRIVACY GUARANTEE: Zero cloud, zero audio leaves the machine.
-        if voice_backend in ("whisper", "local", "auto"):
+        if _WHISPER_AVAILABLE and voice_backend in ("whisper", "local", "auto"):
             try:
                 text = r.recognize_whisper(audio, model="base")
             except Exception:
@@ -622,7 +754,7 @@ def _mic_worker():
 
         if not text or len(text.strip()) == 0:
             if not text:
-                state.status_line = "No local offline STT model found (whisper/vosk). Use text input."
+                state.status_line = "Speech unclear or offline STT unavailable."
             else:
                 state.status_line = "PaiGen online"
             if state.emotion not in (Emotion.SLEEPING, Emotion.SPEAKING):
@@ -632,7 +764,7 @@ def _mic_worker():
         clean_text = text.strip()
         was_sleeping = state.emotion == Emotion.SLEEPING
         state.last_interaction = time.time()
-        
+
         # Wake check if asleep
         if was_sleeping:
             if any(w in clean_text.lower() for w in ("paigen", "hey", "hello", "wake", "pai")):
@@ -641,6 +773,11 @@ def _mic_worker():
                 continue
             else:
                 continue
+
+        # Fuse voice acoustics + ML psychology before dispatching to LLM
+        ac = extract_acoustic_features(raw_16k, 16000, clean_text) if raw_16k else {}
+        multimodal_fusion.ingest_voice(clean_text, **ac)
+        _sync_telemetry_from_fusion()
 
         state.status_line = f"Understood: {clean_text[:35]}..."
         ui_msg_q.put(f"🎤 {clean_text}")
@@ -700,21 +837,47 @@ def _brain_worker():
             chat_q.task_done()
             continue
 
-        # 2. Contextual LLM Reasoning with screen & camera observations via unified CognitiveBrain
-        if state.detected_user_emotion in ("happy", "smiling", "excited"):
-            telemetry.inferred_valence = 0.6
-            telemetry.inferred_fatigue = 0.1
-        elif state.detected_user_emotion in ("tired", "sad"):
-            telemetry.inferred_valence = -0.4
-            telemetry.inferred_fatigue = 0.8
-        elif state.detected_user_emotion in ("focused", "thinking"):
-            telemetry.is_deep_focus = True
+        # 2. Contextual Multimodal ML + Screen & Camera Perception via CognitiveBrain
+        if (
+            multimodal_fusion.last_voice is None
+            or multimodal_fusion.last_voice.text != text.strip()
+            or (time.time() - multimodal_fusion.last_voice.timestamp) > 4.0
+        ):
+            multimodal_fusion.ingest_voice(text)
+        multimodal_block = _sync_telemetry_from_fusion()
+
+        low_t = text.lower()
+        context_parts = [multimodal_block] if multimodal_block else []
+
+        # Live Camera VLM perception whenever user asks about themselves, face, room, or held object
+        camera_cues = (
+            "camera", "webcam", "look at me", "how do i look", "my face", "holding",
+            "in my hand", "behind me", "around me", "what do you see", "do i look",
+            "wearing", "kaisa lag", "dekh", "dikha", "room",
+        )
+        if state.camera_enabled and any(w in low_t for w in camera_cues):
+            with frame_lock:
+                frame_b64 = state.latest_frame_b64
+                frame_age = time.time() - state.latest_frame_ts
+            if frame_b64 and frame_age <= 8.0:
+                state.status_line = "Seeing through live camera..."
+                cam_obs = _ollama_vision(
+                    frame_b64,
+                    f"1. One emotion word [happy/smiling/sad/tired/focused/surprised/neutral/excited/angry]. "
+                    f"2. Directly answer the user's question based ONLY on visible evidence: {text}",
+                )
+                if cam_obs and not cam_obs.startswith("[vision offline"):
+                    _apply_vision_description(cam_obs, face_detected=state.face_detected, motion=state.motion_score)
+                    context_parts = [f"[LIVE CAMERA PERCEPTION]: {cam_obs}", _sync_telemetry_from_fusion()]
 
         # Inject live screen glimpse if relevant to question
-        if any(w in text.lower() for w in ("screen", "code", "file", "window", "reading", "browser", "document", "error", "bug")):
+        if any(w in low_t for w in ("screen", "code", "file", "window", "reading", "browser", "document", "error", "bug")):
             state.status_line = "Analyzing live screen..."
             screen_analysis = DesktopController.analyze_live_screen(text)
-            text_augmented = f"[Live Screen Observation]: {screen_analysis}\n\nUser Question: {text}"
+            context_parts.append(f"[Live Screen Observation]: {screen_analysis}")
+
+        if context_parts:
+            text_augmented = "\n".join(context_parts) + f"\n\nUser Message: {text}"
         else:
             text_augmented = text
 
