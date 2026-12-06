@@ -984,6 +984,10 @@ class handler(BaseHTTPRequestHandler):
         if path == "/api/projects":
             try:
                 projects = _get_project_executive().list_goals()
+                for project in projects:
+                    project["collaboration"] = STORE.get_json(
+                        f"paigen:project:{project['id']}"
+                    ) or {}
                 self._send_json({"status": "success", "projects": projects})
             except Exception as exc:
                 self._send_json({"status": "error", "message": str(exc)}, status=500)
@@ -1162,14 +1166,95 @@ class handler(BaseHTTPRequestHandler):
                 action = str(data.get("action", "create")).lower()
                 executive = _get_project_executive()
                 if action == "create":
+                    title = str(data.get("title", "")).strip()
+                    description = str(data.get("description", "")).strip()
+                    repo_path = str(data.get("repo_path", "")).strip()
+                    if not title or not description or not repo_path:
+                        self._send_json(
+                            {"status": "error", "message": "Project title, idea, and local repository path are required."},
+                            status=400,
+                        )
+                        return
+                    if len(description) > 12000:
+                        self._send_json({"status": "error", "message": "Project idea exceeds 12,000 characters."}, status=400)
+                        return
+                    agents = data.get("agents") or ["ollama"]
+                    if not isinstance(agents, list) or not agents:
+                        self._send_json({"status": "error", "message": "Select at least one analysis agent."}, status=400)
+                        return
+                    agent_aliases = {"gpt": "openai", "chatgpt": "openai", "claude": "anthropic"}
+                    agents = [agent_aliases.get(str(agent).strip().lower(), str(agent).strip().lower()) for agent in agents]
+                    supported_agents = {"ollama", "gemini", "openai", "anthropic", "antigravity"}
+                    invalid_agents = [agent for agent in agents if agent not in supported_agents]
+                    if invalid_agents:
+                        self._send_json({"status": "error", "message": f"Unsupported agent selection: {invalid_agents}"}, status=400)
+                        return
+                    external_agents = {"gemini", "openai", "anthropic"}
+                    allow_external = bool(data.get("allow_external", False))
+                    if any(str(agent).lower() in external_agents for agent in agents) and not allow_external:
+                        self._send_json(
+                            {"status": "error", "message": "Confirm external processing before selecting cloud AI agents."},
+                            status=400,
+                        )
+                        return
                     goal = executive.create_goal(
-                        str(data.get("title", "")),
-                        str(data.get("description", "")),
-                        str(data.get("repo_path", os.getenv("PAIGEN_REPO_PATH", _REPO_ROOT))),
+                        title,
+                        description,
+                        str(_REPO_ROOT),
                     )
-                    self._send_json({"status": "success", "goal": goal})
+                    goal_id = int(goal["id"])
+                    collaboration = {
+                        "goal_id": goal_id,
+                        "status": "queued" if _is_pc_online() else "waiting_for_pc",
+                        "checkpoints": [],
+                        "created_at": time.time(),
+                    }
+                    STORE.set_json(f"paigen:project:{goal_id}", collaboration, ex=2592000)
+                    command = {
+                        "cmd_id": uuid.uuid4().hex[:12],
+                        "type": "project_collaboration",
+                        "payload": {
+                            "goal_id": goal_id,
+                            "title": title,
+                            "description": description,
+                            "repo_path": repo_path,
+                            "agents": agents,
+                            "allow_external": allow_external,
+                        },
+                        "ts": time.time(),
+                    }
+                    STORE.push_cmd(command)
+                    self._send_json({
+                        "status": "success",
+                        "goal": goal,
+                        "collaboration": collaboration,
+                        "message": (
+                            "Project task queued for the connected Windows PC."
+                            if _is_pc_online()
+                            else "Project task saved and queued; it will start when the Windows PC reconnects."
+                        ),
+                    })
                 elif action == "run":
-                    result = executive.run_safe_action(int(data["goal_id"]), str(data["operation"]))
+                    project = executive.get_goal(int(data["goal_id"]))
+                    operation = str(data["operation"])
+                    if operation not in {"status", "diff", "log", "tests"}:
+                        self._send_json({"status": "error", "message": "Unsupported safe operation"}, status=400)
+                        return
+                    command = {
+                        "cmd_id": uuid.uuid4().hex[:12],
+                        "type": "project_safe_action",
+                        "payload": {
+                            "goal_id": int(project["id"]),
+                            "repo_path": str(data.get("repo_path", "")),
+                            "operation": operation,
+                        },
+                        "ts": time.time(),
+                    }
+                    if not _is_pc_online():
+                        self._send_json({"status": "error", "message": "Connected Windows PC is offline."}, status=503)
+                        return
+                    STORE.push_cmd(command)
+                    result = {"status": "queued", "operation": operation}
                     self._send_json({"status": "success", "result": result})
                 elif action == "stage":
                     result = executive.stage_action(
@@ -1198,6 +1283,32 @@ class handler(BaseHTTPRequestHandler):
             if "calls" in data:
                 STORE.set_json("paigen:calls", data["calls"], ex=600)
             self._send_json({"status": "ok", "ts": time.time()})
+            return
+
+        if path == "/api/uplink/project_checkpoint":
+            goal_id = int(data.get("goal_id", 0) or 0)
+            checkpoint = data.get("checkpoint")
+            if goal_id <= 0 or not isinstance(checkpoint, dict):
+                self._send_json({"status": "error", "message": "Invalid project checkpoint payload."}, status=400)
+                return
+            key = f"paigen:project:{goal_id}"
+            project = STORE.get_json(key) or {"goal_id": goal_id, "status": "running", "checkpoints": []}
+            checkpoints = list(project.get("checkpoints") or [])
+            checkpoints.append(checkpoint)
+            project["checkpoints"] = checkpoints[-100:]
+            project["updated_at"] = time.time()
+            phase = str(checkpoint.get("phase", ""))
+            phase_status = str(checkpoint.get("status", "running"))
+            if phase == "synthesis" and phase_status == "complete":
+                project["status"] = "completed"
+            elif phase_status in ("failed", "error"):
+                project["status"] = "failed"
+            elif phase_status == "blocked":
+                project["status"] = "blocked"
+            else:
+                project["status"] = "running"
+            STORE.set_json(key, project, ex=2592000)
+            self._send_json({"status": "ok", "goal_id": goal_id})
             return
 
         if path == "/api/uplink/screen":

@@ -8,13 +8,14 @@ and deployments remain staged until explicitly approved.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import json
 import sqlite3
 import subprocess
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 
 class ProjectExecutive:
@@ -32,13 +33,22 @@ class ProjectExecutive:
         self._lock = threading.RLock()
         self._initialize()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(str(self.db_path), timeout=10)
         connection.row_factory = sqlite3.Row
-        return connection
+        connection.execute("PRAGMA foreign_keys = ON")
+        try:
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
 
     def _initialize(self) -> None:
-        with self._lock, self._connect() as connection:
+        with self._lock, self._connection() as connection:
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS goals (
@@ -89,7 +99,7 @@ class ProjectExecutive:
             {"id": 5, "name": "commit_or_deploy", "status": "pending", "safe": False},
         ]
         now = self._now()
-        with self._lock, self._connect() as connection:
+        with self._lock, self._connection() as connection:
             cursor = connection.execute(
                 """
                 INSERT INTO goals
@@ -102,7 +112,7 @@ class ProjectExecutive:
         return self.get_goal(int(goal_id))
 
     def get_goal(self, goal_id: int) -> Dict[str, Any]:
-        with self._lock, self._connect() as connection:
+        with self._lock, self._connection() as connection:
             row = connection.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
             if row is None:
                 raise KeyError(f"Unknown goal id: {goal_id}")
@@ -123,7 +133,7 @@ class ProjectExecutive:
         return goal
 
     def list_goals(self) -> List[Dict[str, Any]]:
-        with self._lock, self._connect() as connection:
+        with self._lock, self._connection() as connection:
             rows = connection.execute("SELECT id FROM goals ORDER BY id DESC").fetchall()
         return [self.get_goal(int(row["id"])) for row in rows]
 
@@ -158,7 +168,7 @@ class ProjectExecutive:
             }
 
         now = self._now()
-        with self._lock, self._connect() as connection:
+        with self._lock, self._connection() as connection:
             connection.execute(
                 """
                 INSERT INTO actions
@@ -179,7 +189,7 @@ class ProjectExecutive:
             raise ValueError(f"Unsupported staged action: {action}")
 
         now = self._now()
-        with self._lock, self._connect() as connection:
+        with self._lock, self._connection() as connection:
             cursor = connection.execute(
                 """
                 INSERT INTO actions
@@ -194,6 +204,35 @@ class ProjectExecutive:
                 (now, goal_id),
             )
         return {"action_id": action_id, "action": action, "approval_status": "awaiting_approval"}
+
+    def record_checkpoint(self, goal_id: int, checkpoint: Dict[str, Any]) -> None:
+        phase = str(checkpoint.get("phase", "update"))[:80]
+        status = str(checkpoint.get("status", "running"))
+        goal_status = "in_progress"
+        if phase == "synthesis" and status == "complete":
+            goal_status = "completed"
+        elif status in ("failed", "error"):
+            goal_status = "failed"
+        elif status == "blocked":
+            goal_status = "awaiting_approval"
+
+        now = self._now()
+        with self._lock, self._connection() as connection:
+            exists = connection.execute("SELECT 1 FROM goals WHERE id = ?", (goal_id,)).fetchone()
+            if exists is None:
+                raise KeyError(f"Unknown goal id: {goal_id}")
+            connection.execute(
+                """
+                INSERT INTO actions
+                    (goal_id, action, payload_json, approval_status, result_json, created_at)
+                VALUES (?, ?, '{}', 'progress', ?, ?)
+                """,
+                (goal_id, f"checkpoint:{phase}", json.dumps(checkpoint), now),
+            )
+            connection.execute(
+                "UPDATE goals SET status = ?, updated_at = ? WHERE id = ?",
+                (goal_status, now, goal_id),
+            )
 
     def approve_action(self, goal_id: int, action_id: int) -> Dict[str, Any]:
         raise RuntimeError(

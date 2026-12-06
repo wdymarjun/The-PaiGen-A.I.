@@ -18,6 +18,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -94,6 +95,8 @@ class CloudUplinkWorker:
         self._push_inflight = False
         self._sentinel_lock = threading.Lock()
         self._sentinel_inflight = False
+        self._project_lock = threading.RLock()
+        self._project_threads: Dict[int, threading.Thread] = {}
         self.mirror_path = DEFAULT_MIRROR_PATH
 
     def _headers(self) -> Dict[str, str]:
@@ -228,6 +231,109 @@ class CloudUplinkWorker:
 
         if ctype == "chat":
             return self.controller.execute_remote_command(p.get("query", ""))
+
+        if ctype == "project_collaboration":
+            goal_id = int(p.get("goal_id", 0))
+            if goal_id <= 0:
+                return {"status": "error", "message": "Invalid project goal id."}
+            with self._project_lock:
+                existing = self._project_threads.get(goal_id)
+                if existing and existing.is_alive():
+                    return {"status": "already_running", "goal_id": goal_id}
+
+                def _run_project():
+                    try:
+                        from paigen.brain.project_collaboration import run_project_collaboration
+
+                        def _publish(event: Dict[str, Any]):
+                            self._post(
+                                "/api/uplink/project_checkpoint",
+                                {"goal_id": goal_id, "checkpoint": event},
+                                timeout=12.0,
+                            )
+
+                        run_project_collaboration(p, _publish)
+                    except Exception as exc:
+                        logger.exception("Project collaboration failed for goal %s", goal_id)
+                        try:
+                            self._post(
+                                "/api/uplink/project_checkpoint",
+                                {
+                                    "goal_id": goal_id,
+                                    "checkpoint": {
+                                        "goal_id": goal_id,
+                                        "phase": "worker",
+                                        "status": "failed",
+                                        "message": str(exc),
+                                        "details": {},
+                                        "timestamp": time.time(),
+                                    },
+                                },
+                                timeout=12.0,
+                            )
+                        except Exception:
+                            logger.exception("Could not publish project worker failure")
+                    finally:
+                        with self._project_lock:
+                            self._project_threads.pop(goal_id, None)
+
+                worker = threading.Thread(
+                    target=_run_project,
+                    daemon=True,
+                    name=f"paigen-project-{goal_id}",
+                )
+                self._project_threads[goal_id] = worker
+                worker.start()
+            return {"status": "accepted", "goal_id": goal_id}
+
+        if ctype == "project_safe_action":
+            from paigen.brain.project_executive import ProjectExecutive
+
+            goal_id = int(p.get("goal_id", 0))
+            operation = str(p.get("operation", ""))
+            repo_path = Path(str(p.get("repo_path", "")).strip()).expanduser().resolve()
+            command = ProjectExecutive.SAFE_REPOSITORY_ACTIONS.get(operation)
+            if not command:
+                return {"status": "error", "message": "Unsupported safe repository operation."}
+            if not repo_path.is_dir():
+                return {"status": "error", "message": "Selected project folder is unavailable on the PC."}
+            try:
+                result = subprocess.run(
+                    list(command),
+                    cwd=str(repo_path),
+                    capture_output=True,
+                    text=True,
+                    timeout=300 if operation == "tests" else 30,
+                    check=False,
+                )
+                output = {
+                    "status": "success" if result.returncode == 0 else "failure",
+                    "exit_code": result.returncode,
+                    "stdout": result.stdout[-8000:],
+                    "stderr": result.stderr[-8000:],
+                }
+            except subprocess.TimeoutExpired as exc:
+                output = {
+                    "status": "timeout",
+                    "stdout": str(exc.stdout or "")[-8000:],
+                    "stderr": str(exc.stderr or "")[-8000:],
+                }
+            self._post(
+                "/api/uplink/project_checkpoint",
+                {
+                    "goal_id": goal_id,
+                    "checkpoint": {
+                        "goal_id": goal_id,
+                        "phase": f"safe_action:{operation}",
+                        "status": output["status"],
+                        "message": f"Completed allowlisted {operation} operation.",
+                        "details": output,
+                        "timestamp": time.time(),
+                    },
+                },
+                timeout=12.0,
+            )
+            return output
 
         if ctype == "brain_override":
             if p.get("clear_all"):

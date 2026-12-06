@@ -395,16 +395,28 @@
     <section class="tab-pane" id="tab-mind">
       <div class="card">
         <div class="card-hdr">
-          <span class="card-title">Project Executive</span>
+          <span class="card-title">Project Collaboration Workspace</span>
           <button class="btn btn-ghost btn-sm" onclick="loadProjects()">Refresh</button>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;">
-          <input id="projectTitle" class="txt-input" placeholder="Goal title">
-          <input id="projectDescription" class="txt-input" placeholder="Goal description">
-          <input id="projectRepo" class="txt-input" value="C:/Users/mail6/Documents/Codex/2026-10-31/ok-x20/work/The-PaiGen-AI">
-          <button class="btn btn-cyan" onclick="createProject()">Create Bounded Project Goal</button>
+          <input id="projectTitle" class="txt-input" placeholder="Project name (optional)">
+          <textarea id="projectDescription" class="txt-input" rows="5" placeholder="Describe what you want PaiGen to build, including goals, constraints, and how you will judge success."></textarea>
+          <input id="projectRepo" class="txt-input" placeholder="Windows repo path on connected PC, e.g. C:\Projects\MyApp">
+          <div style="font-size:11px;color:var(--muted);">Choose independent analysis lanes. Only the idea and repository metadata are sent to selected providers; source files are not uploaded.</div>
+          <div class="grid-2">
+            <label><input type="checkbox" class="project-agent" value="ollama" checked> Local PaiGen</label>
+            <label><input type="checkbox" class="project-agent" value="gemini"> Gemini</label>
+            <label><input type="checkbox" class="project-agent" value="openai"> GPT</label>
+            <label><input type="checkbox" class="project-agent" value="anthropic"> Claude</label>
+            <label><input type="checkbox" class="project-agent" value="antigravity"> Antigravity IDE</label>
+          </div>
+          <label style="display:flex;align-items:flex-start;gap:8px;font-size:11px;color:var(--muted);">
+            <input type="checkbox" id="projectExternalConsent">
+            I approve sending the project idea and non-sensitive repository metadata to selected cloud AI providers.
+          </label>
+          <button class="btn btn-cyan" onclick="createProject()">Submit Idea & Start Agent Analysis</button>
         </div>
-        <pre id="projectList" style="background:#050810;border:1px solid var(--border);border-radius:10px;padding:8px;font-size:10px;color:var(--muted);max-height:180px;overflow-y:auto;white-space:pre-wrap;font-family:monospace;margin-top:8px;">No project goals loaded.</pre>
+        <pre id="projectList" style="background:#050810;border:1px solid var(--border);border-radius:10px;padding:8px;font-size:10px;color:var(--muted);max-height:280px;overflow-y:auto;white-space:pre-wrap;font-family:monospace;margin-top:8px;">Submit an idea to see live analysis and checkpoints.</pre>
       </div>
 
       <div class="card">
@@ -516,6 +528,8 @@
     const hasNative = typeof window.PaiGenNative !== 'undefined';
     let SERVER_URL = 'https://paigen-ai-cloud.onrender.com';
     let CLOUD_TOKEN = '';
+    let activeProjectId = null;
+    let projectPollTimer = null;
     let AUTO_ASK = true;
     let PREF_LANG = 'auto';
     let BUSY_MODE = false;
@@ -751,36 +765,84 @@
     async function loadProjects() {
       const box = document.getElementById('projectList');
       if (!box) return;
-      box.textContent = 'Loading project goals...';
       try {
         const response = await fetch(SERVER_URL + '/api/projects', { headers: projectHeaders() });
         const data = await response.json();
         if (!response.ok) throw new Error(data.message || 'Project service unavailable');
-        box.textContent = JSON.stringify(data.projects || [], null, 2);
+        const projects = data.projects || [];
+        if (!projects.length) {
+          box.textContent = 'No project ideas submitted yet.';
+          return;
+        }
+        const selected = activeProjectId
+          ? projects.filter(project => Number(project.id) === Number(activeProjectId))
+          : projects.slice(0, 3);
+        box.textContent = selected.map(project => {
+          const collab = project.collaboration || {};
+          const events = collab.checkpoints || [];
+          const eventText = events.slice(-12).map(event => {
+            const detail = event.details && event.details.analysis
+              ? '\n' + String(event.details.analysis).slice(0, 2400)
+              : '';
+            return `[${event.phase || 'update'}] ${event.status || 'running'} — ${event.message || ''}${detail}`;
+          }).join('\n\n');
+          return `#${project.id} ${project.title}\nProject: ${collab.status || project.status}\nUpdated: ${project.updated_at || ''}\n\n${eventText || 'Waiting for the connected PC to start the task.'}`;
+        }).join('\n\n━━━━━━━━━━━━━━━━━━━━\n\n');
+        if (activeProjectId && selected.length) {
+          const latest = (selected[0].collaboration || {}).status;
+          if (['completed', 'failed', 'blocked'].includes(latest) && projectPollTimer) {
+            clearInterval(projectPollTimer);
+            projectPollTimer = null;
+          }
+        }
       } catch (error) {
-        box.textContent = 'Project Executive: ' + error.message;
+        box.textContent = 'Project collaboration: ' + error.message;
       }
     }
 
     async function createProject() {
-      const title = document.getElementById('projectTitle').value.trim();
       const description = document.getElementById('projectDescription').value.trim();
+      const titleInput = document.getElementById('projectTitle').value.trim();
+      const title = titleInput || description.split(/[.!?\n]/)[0].slice(0, 80).trim();
       const repoPath = document.getElementById('projectRepo').value.trim();
-      if (!title) {
-        alert('Enter a project goal title.');
+      const agents = Array.from(document.querySelectorAll('.project-agent:checked')).map(item => item.value);
+      const allowExternal = document.getElementById('projectExternalConsent').checked;
+      if (!description || !repoPath) {
+        alert('Enter the project idea and the repository path on your connected Windows PC.');
         return;
       }
+      if (!agents.length) {
+        alert('Select at least one agent lane.');
+        return;
+      }
+      if (agents.some(agent => ['gemini', 'openai', 'anthropic'].includes(agent)) && !allowExternal) {
+        alert('Confirm external processing before selecting Gemini, GPT, or Claude.');
+        return;
+      }
+      const box = document.getElementById('projectList');
+      box.textContent = 'Creating project task and connecting selected agents...';
       try {
         const response = await fetch(SERVER_URL + '/api/projects', {
           method: 'POST',
           headers: projectHeaders(),
-          body: JSON.stringify({ action: 'create', title, description, repo_path: repoPath })
+          body: JSON.stringify({
+            action: 'create',
+            title,
+            description,
+            repo_path: repoPath,
+            agents,
+            allow_external: allowExternal
+          })
         });
         const data = await response.json();
         if (!response.ok) throw new Error(data.message || 'Could not create goal');
-        document.getElementById('projectList').textContent = JSON.stringify(data.goal, null, 2);
+        activeProjectId = data.goal.id;
+        box.textContent = `${data.message || 'Project task queued.'}\nProject ID: ${activeProjectId}\nAgents: ${agents.join(', ')}\n\nWaiting for live checkpoints...`;
+        await loadProjects();
+        if (projectPollTimer) clearInterval(projectPollTimer);
+        projectPollTimer = setInterval(loadProjects, 5000);
       } catch (error) {
-        alert(error.message);
+        box.textContent = 'Could not start project task: ' + error.message;
       }
     }
 

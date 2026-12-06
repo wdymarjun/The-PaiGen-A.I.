@@ -50,8 +50,11 @@ PaiGen AI is a local, privacy-first living companion with an animated neon face,
 ### 2. Pull Local Vision & Chat Model
 ```bash
 ollama serve
+ollama pull qwen2.5:7b
 ollama pull qwen2.5vl:3b
+ollama create paigen-ai -f Modelfile.paigen
 ```
+The v5.9 Modelfile updates PaiGen's system behavior and runtime settings; it does not fine-tune or retrain the underlying model weights.
 
 ### 3. Install Python Dependencies
 ```bash
@@ -144,13 +147,19 @@ Additional operating rules:
 
 ## Project Executive
 
-PaiGen can persist project goals and produce bounded execution plans:
+From the Android MIND tab, submit a project idea, select local PaiGen/Gemini/GPT/Claude/Antigravity lanes, and choose the Git repository path on the connected Windows PC. Render queues the job to the PC uplink; the app polls the project timeline for live intake, repository, provider, and synthesis checkpoints.
 
 - Repository status, diff, log, and test operations can run automatically.
 - Source edits, commits, pushes, merges, deployments, and external messages
   are staged as `awaiting_approval` actions.
 - Goals and staged actions are stored in `data/project_executive.db`.
-- Render exposes `/api/projects`; the Android MIND tab includes project controls.
+- Render-side storage is ephemeral unless `PAIGEN_DATA_DIR` points to a persistent disk; configure Upstash Redis for durable relay/checkpoint state across restarts.
+- Provider lanes run concurrently. Claude/GPT/Gemini browser workspaces open on the PC, while configured provider APIs return machine-readable results.
+- Only the idea and minimal repository metadata are sent to selected external providers; source contents are not uploaded.
+- Set `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` in the Windows user's environment to enable those API lanes. Gemini uses the existing `GEMINI_API_KEY`/`~/.paigen/gemini_api_key` configuration.
+- Antigravity is an optional local IDE lane. Add its executable to `PATH` or set `PAIGEN_ANTIGRAVITY_EXECUTABLE`.
+- Render exposes authenticated `/api/projects` endpoints and relays work/checkpoints to the connected Windows PC. Project execution requires that PC uplink to be online.
+- External AI responses are analysis only: PaiGen does not apply their code, run generated commands, or modify the repository automatically.
 
 ---
 

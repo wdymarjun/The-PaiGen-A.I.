@@ -874,13 +874,49 @@ async def handle_projects(request: web.Request) -> web.Response:
         data = await request.json()
         action = str(data.get("action", "create")).lower()
         if action == "create":
-            repo_path = str(data.get("repo_path", os.getcwd()))
+            title = str(data.get("title", "")).strip()
+            description = str(data.get("description", "")).strip()
+            repo_path = str(data.get("repo_path", "")).strip()
+            agent_aliases = {"gpt": "openai", "chatgpt": "openai", "claude": "anthropic"}
+            agents = [
+                agent_aliases.get(str(agent).strip().lower(), str(agent).strip().lower())
+                for agent in (data.get("agents") or ["ollama"])
+            ]
+            supported_agents = {"ollama", "gemini", "openai", "anthropic", "antigravity"}
+            if not agents or any(agent not in supported_agents for agent in agents):
+                return web.json_response({"status": "error", "message": "Select supported project agents."}, status=400)
+            allow_external = bool(data.get("allow_external", False))
+            external_agents = {"gemini", "openai", "anthropic"}
+            if any(str(agent).lower() in external_agents for agent in agents) and not allow_external:
+                return web.json_response(
+                    {"status": "error", "message": "Confirm external processing before selecting cloud AI agents."},
+                    status=400,
+                )
             goal = executive.create_goal(
-                str(data.get("title", "")),
-                str(data.get("description", "")),
+                title,
+                description,
                 repo_path,
             )
-            return web.json_response({"status": "success", "goal": goal})
+            from paigen.brain.project_collaboration import run_project_collaboration
+
+            payload = {
+                "goal_id": int(goal["id"]),
+                "title": title,
+                "description": description,
+                "repo_path": repo_path,
+                "agents": agents,
+                "allow_external": allow_external,
+            }
+
+            def _run_local_project():
+                run_project_collaboration(payload, lambda event: executive.record_checkpoint(int(goal["id"]), event))
+
+            threading.Thread(
+                target=_run_local_project,
+                daemon=True,
+                name=f"paigen-project-{goal['id']}",
+            ).start()
+            return web.json_response({"status": "success", "goal": goal, "collaboration_status": "running"})
         if action == "run":
             result = executive.run_safe_action(int(data["goal_id"]), str(data["operation"]))
             return web.json_response({"status": "success", "result": result})

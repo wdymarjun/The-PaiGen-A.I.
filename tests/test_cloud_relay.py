@@ -14,10 +14,11 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 from vercel_cloud.api import index as vercel_api
 from paigen.server.cloud_uplink import CloudUplinkWorker, load_cloud_config, save_cloud_config
+from paigen.brain.project_executive import ProjectExecutive
 
 
 class TestVercelCloudRelay(unittest.TestCase):
@@ -74,6 +75,88 @@ class TestVercelCloudRelay(unittest.TestCase):
                 cats = {entry["category"] for entry in logs_body["logs"]}
                 self.assertIn("AUTH", cats)
                 self.assertIn("CHAT", cats)
+
+    def test_project_collaboration_queue_and_live_checkpoint(self):
+        vercel_api._MEM_KV.clear()
+        vercel_api._MEM_QUEUE.clear()
+        with tempfile.TemporaryDirectory() as td, \
+             patch.dict(os.environ, {"PAIGEN_CLOUD_TOKEN": "project_tok"}), \
+             patch.object(vercel_api, "_get_project_executive", return_value=ProjectExecutive(Path(td) / "projects.db")), \
+             patch.object(vercel_api, "_is_pc_online", return_value=True), \
+             patch.object(vercel_api.STORE, "use_redis", False):
+            headers = {"Content-Type": "application/json", "Authorization": "Bearer project_tok"}
+            body = {
+                "action": "create",
+                "title": "Project collaboration",
+                "description": "Build an app with agent checkpoints",
+                "repo_path": td,
+                "agents": ["ollama", "anthropic"],
+                "allow_external": True,
+            }
+            req = urllib.request.Request(
+                f"{self.base_url}/api/projects",
+                data=json.dumps(body).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as response:
+                created = json.loads(response.read().decode("utf-8"))
+            goal_id = created["goal"]["id"]
+            self.assertEqual(created["collaboration"]["status"], "queued")
+            self.assertEqual(vercel_api._MEM_QUEUE[-1]["type"], "project_collaboration")
+
+            checkpoint = {
+                "phase": "anthropic",
+                "status": "complete",
+                "message": "Independent review complete.",
+                "details": {"analysis": "Define acceptance criteria."},
+                "timestamp": time.time(),
+            }
+            update_req = urllib.request.Request(
+                f"{self.base_url}/api/uplink/project_checkpoint",
+                data=json.dumps({"goal_id": goal_id, "checkpoint": checkpoint}).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(update_req, timeout=5) as response:
+                self.assertEqual(json.loads(response.read().decode("utf-8"))["status"], "ok")
+
+            list_req = urllib.request.Request(
+                f"{self.base_url}/api/projects",
+                headers={"Authorization": "Bearer project_tok"},
+            )
+            with urllib.request.urlopen(list_req, timeout=5) as response:
+                projects = json.loads(response.read().decode("utf-8"))["projects"]
+            self.assertEqual(projects[0]["collaboration"]["checkpoints"][-1]["phase"], "anthropic")
+
+    def test_uplink_runs_project_collaboration_in_background(self):
+        worker = CloudUplinkWorker(cloud_url=self.base_url, cloud_token="project_tok")
+        started = threading.Event()
+        release = threading.Event()
+        with patch("paigen.brain.project_collaboration.run_project_collaboration") as run_task, \
+             patch.object(worker, "_post", return_value={"status": "ok"}) as post:
+            def fake_run(payload, callback):
+                started.set()
+                release.wait(timeout=3)
+                callback({
+                    "goal_id": payload["goal_id"],
+                    "phase": "synthesis",
+                    "status": "complete",
+                    "message": "Analysis complete",
+                })
+
+            run_task.side_effect = fake_run
+            result = worker.execute_command({
+                "type": "project_collaboration",
+                "payload": {"goal_id": 41, "description": "Build an app"},
+            })
+            self.assertEqual(result["status"], "accepted")
+            self.assertTrue(started.wait(timeout=2))
+            task_thread = worker._project_threads[41]
+            release.set()
+            task_thread.join(timeout=3)
+            self.assertFalse(task_thread.is_alive())
+            post.assert_called_once()
 
     def test_uplink_roundtrip_pc_control_and_screen(self):
         import numpy as np
@@ -215,7 +298,7 @@ class TestVercelCloudRelay(unittest.TestCase):
             with urllib.request.urlopen(req_ver, timeout=4) as resp:
                 vdata = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(vdata.get("version_code", 0) >= 15)
-                self.assertEqual(vdata.get("version_name"), "5.8.0")
+                self.assertEqual(vdata.get("version_name"), "5.9.0")
                 self.assertTrue(len(vdata.get("bundle_sha256", "")) == 64)
             req_bun = urllib.request.Request(
                 f"{self.base_url}/api/app/bundle",
