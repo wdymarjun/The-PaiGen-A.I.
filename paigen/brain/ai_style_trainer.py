@@ -1573,6 +1573,7 @@ class AutonomousStyleStudio:
         auto_explore: bool = True,
         auto_upgrade: bool = True,
         move_cursor: Optional[bool] = None,
+        allow_browser_typing: bool = False,
     ) -> Dict[str, Any]:
         """
         Thread-safe workspace-aware Auto-Hover (`open_portals=False` by default):
@@ -1581,6 +1582,13 @@ class AutonomousStyleStudio:
         - Zero-VRAM UIA + CRC32 pixel diff + `git diff` sensing before VLM.
         - Catches `FailSafeException` cleanly as manual pause; joins thread cleanly on stop.
         """
+        consented_actions = os.getenv("PAIGEN_AUTONOMOUS_ACTIONS", "0").strip().lower() in ("1", "true", "yes")
+        consented_upgrade = os.getenv("PAIGEN_AUTO_UPGRADE_APPROVED", "0").strip().lower() in ("1", "true", "yes")
+        if not consented_actions:
+            move_cursor = False
+        if not consented_upgrade:
+            auto_upgrade = False
+
         norm_mode = mode if mode in ("autonomous", "research", "inspect", "focus_guard") else "autonomous"
         explore_enabled = bool(auto_explore or norm_mode in ("autonomous", "research"))
         cursor_enabled = (norm_mode in ("inspect", "focus_guard")) if move_cursor is None else bool(move_cursor)

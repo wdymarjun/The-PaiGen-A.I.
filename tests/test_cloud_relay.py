@@ -215,7 +215,7 @@ class TestVercelCloudRelay(unittest.TestCase):
             with urllib.request.urlopen(req_ver, timeout=4) as resp:
                 vdata = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(vdata.get("version_code", 0) >= 15)
-                self.assertEqual(vdata.get("version_name"), "5.7.1")
+                self.assertEqual(vdata.get("version_name"), "5.8.0")
                 self.assertTrue(len(vdata.get("bundle_sha256", "")) == 64)
             req_bun = urllib.request.Request(
                 f"{self.base_url}/api/app/bundle",

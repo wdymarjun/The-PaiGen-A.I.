@@ -395,6 +395,20 @@
     <section class="tab-pane" id="tab-mind">
       <div class="card">
         <div class="card-hdr">
+          <span class="card-title">Project Executive</span>
+          <button class="btn btn-ghost btn-sm" onclick="loadProjects()">Refresh</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <input id="projectTitle" class="txt-input" placeholder="Goal title">
+          <input id="projectDescription" class="txt-input" placeholder="Goal description">
+          <input id="projectRepo" class="txt-input" value="C:/Users/mail6/Documents/Codex/2026-10-31/ok-x20/work/The-PaiGen-AI">
+          <button class="btn btn-cyan" onclick="createProject()">Create Bounded Project Goal</button>
+        </div>
+        <pre id="projectList" style="background:#050810;border:1px solid var(--border);border-radius:10px;padding:8px;font-size:10px;color:var(--muted);max-height:180px;overflow-y:auto;white-space:pre-wrap;font-family:monospace;margin-top:8px;">No project goals loaded.</pre>
+      </div>
+
+      <div class="card">
+        <div class="card-hdr">
           <span class="card-title">ML + LLM Psychological Engine</span>
           <span class="pill pill-hi" id="psychStateBadge">CALM_NEUTRAL</span>
         </div>
@@ -631,7 +645,7 @@
       }
       if (id === 'tab-pc') { connectLanWs(); refreshScreen(); }
       if (id === 'tab-vault') loadVault();
-      if (id === 'tab-mind') { refreshPermissions(); loadPcAudioDevices(); loadCloudLogs(); refreshAppUpdateInfo(); }
+      if (id === 'tab-mind') { refreshPermissions(); loadPcAudioDevices(); loadCloudLogs(); loadProjects(); refreshAppUpdateInfo(); }
     }
 
     function loadConfig() {
@@ -728,6 +742,46 @@
       pingServer();
       loadPcAudioDevices();
       loadCloudLogs();
+    }
+
+    function projectHeaders() {
+      return { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + CLOUD_TOKEN };
+    }
+
+    async function loadProjects() {
+      const box = document.getElementById('projectList');
+      if (!box) return;
+      box.textContent = 'Loading project goals...';
+      try {
+        const response = await fetch(SERVER_URL + '/api/projects', { headers: projectHeaders() });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || 'Project service unavailable');
+        box.textContent = JSON.stringify(data.projects || [], null, 2);
+      } catch (error) {
+        box.textContent = 'Project Executive: ' + error.message;
+      }
+    }
+
+    async function createProject() {
+      const title = document.getElementById('projectTitle').value.trim();
+      const description = document.getElementById('projectDescription').value.trim();
+      const repoPath = document.getElementById('projectRepo').value.trim();
+      if (!title) {
+        alert('Enter a project goal title.');
+        return;
+      }
+      try {
+        const response = await fetch(SERVER_URL + '/api/projects', {
+          method: 'POST',
+          headers: projectHeaders(),
+          body: JSON.stringify({ action: 'create', title, description, repo_path: repoPath })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || 'Could not create goal');
+        document.getElementById('projectList').textContent = JSON.stringify(data.goal, null, 2);
+      } catch (error) {
+        alert(error.message);
+      }
     }
 
     async function pingServer() {

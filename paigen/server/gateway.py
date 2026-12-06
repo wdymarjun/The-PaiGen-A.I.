@@ -862,6 +862,40 @@ async def handle_studio_study(request: web.Request) -> web.Response:
         return web.json_response({"status": "error", "message": str(e)}, status=500)
 
 
+async def handle_projects(request: web.Request) -> web.Response:
+    """Lists goals or creates/runs/stages project-executive actions."""
+    from paigen.brain.project_executive import ProjectExecutive
+
+    executive = ProjectExecutive()
+    if request.method == "GET":
+        return web.json_response({"status": "success", "projects": executive.list_goals()})
+
+    try:
+        data = await request.json()
+        action = str(data.get("action", "create")).lower()
+        if action == "create":
+            repo_path = str(data.get("repo_path", os.getcwd()))
+            goal = executive.create_goal(
+                str(data.get("title", "")),
+                str(data.get("description", "")),
+                repo_path,
+            )
+            return web.json_response({"status": "success", "goal": goal})
+        if action == "run":
+            result = executive.run_safe_action(int(data["goal_id"]), str(data["operation"]))
+            return web.json_response({"status": "success", "result": result})
+        if action == "stage":
+            result = executive.stage_action(
+                int(data["goal_id"]),
+                str(data["operation"]),
+                data.get("payload"),
+            )
+            return web.json_response({"status": "success", "result": result})
+        return web.json_response({"status": "error", "message": "Unknown project action"}, status=400)
+    except Exception as exc:
+        return web.json_response({"status": "error", "message": str(exc)}, status=400)
+
+
 async def handle_telephony_session_start(request: web.Request) -> web.Response:
     """Starts an AI-handled call session when Arjun approves 'Should I talk?'."""
     try:
@@ -1282,6 +1316,8 @@ def create_gateway_app() -> web.Application:
     app.router.add_get("/api/studio/status", handle_studio_status)
     app.router.add_post("/api/studio/hover", handle_studio_hover)
     app.router.add_post("/api/studio/study", handle_studio_study)
+    app.router.add_get("/api/projects", handle_projects)
+    app.router.add_post("/api/projects", handle_projects)
     app.router.add_get("/api/jobs/{job_id}", handle_job_status)
     app.router.add_get("/api/sentinel/status", handle_sentinel_status)
     app.router.add_post("/api/sentinel/control", handle_sentinel_control)

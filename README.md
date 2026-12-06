@@ -120,6 +120,38 @@ python -m unittest discover tests
 python -m unittest tests/test_hardware_and_services.py
 ```
 
+## Autonomous Learning Consent
+
+Autonomous research is disabled by default. It is explicitly opt-in and separate
+from camera and microphone permissions:
+
+```powershell
+$env:PAIGEN_AUTONOMOUS_LEARNING="1"
+$env:PAIGEN_AUTONOMOUS_EXTERNAL_AI="1" # Enables configured Gemini/OpenAI/Claude comparisons
+$env:PAIGEN_CAMERA_ENABLED="1"          # Optional: separate camera hardware opt-in
+$env:PAIGEN_MIC_ENABLED="1"             # Optional: separate microphone hardware opt-in
+python paigen_face.py
+```
+
+Additional operating rules:
+
+- Camera and microphone hardware remain user-controlled and disabled by default.
+- Desktop cursor movement is disabled unless `PAIGEN_AUTONOMOUS_ACTIONS=1`.
+- Automatic model-weight upgrades are disabled; PaiGen can only generate reviewable patches.
+- External providers require their own API keys, such as `GEMINI_API_KEY`,
+  `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY`.
+- No desktop input or model upgrade occurs during an unattended research cycle.
+
+## Project Executive
+
+PaiGen can persist project goals and produce bounded execution plans:
+
+- Repository status, diff, log, and test operations can run automatically.
+- Source edits, commits, pushes, merges, deployments, and external messages
+  are staged as `awaiting_approval` actions.
+- Goals and staged actions are stored in `data/project_executive.db`.
+- Render exposes `/api/projects`; the Android MIND tab includes project controls.
+
 ---
 
 ## Commands Quick Reference

@@ -201,6 +201,18 @@ class StateStore:
 
 STORE = StateStore()
 
+_PROJECT_EXECUTIVE = None
+
+
+def _get_project_executive():
+    global _PROJECT_EXECUTIVE
+    if _PROJECT_EXECUTIVE is None:
+        from paigen.brain.project_executive import ProjectExecutive
+
+        data_dir = _resolve_cloud_data_dir()
+        _PROJECT_EXECUTIVE = ProjectExecutive(data_dir / "project_executive.db")
+    return _PROJECT_EXECUTIVE
+
 # ─── Live Structured Server & PC-Bridge Logs System ──────────────────────────
 _LOG_LOCK = threading.Lock()
 _LOG_FILE = os.getenv("PAIGEN_LOG_FILE", "")
@@ -969,6 +981,14 @@ class handler(BaseHTTPRequestHandler):
             self._send_json({"status": "success", "messages": feed[-limit:]})
             return
 
+        if path == "/api/projects":
+            try:
+                projects = _get_project_executive().list_goals()
+                self._send_json({"status": "success", "projects": projects})
+            except Exception as exc:
+                self._send_json({"status": "error", "message": str(exc)}, status=500)
+            return
+
         if path == "/api/pc/stats":
             hb = STORE.get_json("paigen:pc_heartbeat") or {}
             self._send_json({
@@ -1136,6 +1156,33 @@ class handler(BaseHTTPRequestHandler):
         data = self._read_json()
         is_render = os.getenv("PAIGEN_RUNTIME", "").lower() == "render"
         wait_long = 22.0 if is_render else 8.5
+
+        if path == "/api/projects":
+            try:
+                action = str(data.get("action", "create")).lower()
+                executive = _get_project_executive()
+                if action == "create":
+                    goal = executive.create_goal(
+                        str(data.get("title", "")),
+                        str(data.get("description", "")),
+                        str(data.get("repo_path", os.getenv("PAIGEN_REPO_PATH", _REPO_ROOT))),
+                    )
+                    self._send_json({"status": "success", "goal": goal})
+                elif action == "run":
+                    result = executive.run_safe_action(int(data["goal_id"]), str(data["operation"]))
+                    self._send_json({"status": "success", "result": result})
+                elif action == "stage":
+                    result = executive.stage_action(
+                        int(data["goal_id"]),
+                        str(data["operation"]),
+                        data.get("payload"),
+                    )
+                    self._send_json({"status": "success", "result": result})
+                else:
+                    self._send_json({"status": "error", "message": "Unknown project action"}, status=400)
+            except Exception as exc:
+                self._send_json({"status": "error", "message": str(exc)}, status=400)
+            return
 
         # --- PC Uplink Worker Endpoints ---
         if path == "/api/uplink/heartbeat":

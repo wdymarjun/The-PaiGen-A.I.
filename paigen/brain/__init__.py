@@ -16,6 +16,11 @@ from paigen.brain.autolearner import (
     TOOLS,
     TOOL_MAP,
 )
+from paigen.brain.autonomous_learning import (
+    AutonomousLearningController,
+    LearningConsent,
+)
+from paigen.brain.project_executive import ProjectExecutive
 
 __all__ = [
     "CognitiveBrain",
@@ -30,4 +35,7 @@ __all__ = [
     "log_training_sample",
     "TOOLS",
     "TOOL_MAP",
+    "AutonomousLearningController",
+    "LearningConsent",
+    "ProjectExecutive",
 ]
