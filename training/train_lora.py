@@ -116,10 +116,14 @@ def run_training(
     base_model_id: str = "unsloth/Qwen2.5-7B-Instruct-bnb-4bit",
     dataset_path: str = "./training/paigen_chatml_dataset.jsonl",
     output_dir: str = "./output/paigen-7b-lora",
-    max_steps: int = 160,
+    max_steps: int = 220,
     adapter_init: str = "",
-    lr: float = 1.5e-4,
+    lr: float = 1.2e-4,
     export_merged_dir: str = "",
+    lora_r: int = 32,
+    lora_alpha: int = 64,
+    max_seq_length: int = 1024,
+    resume_checkpoint: str = "",
 ):
     """Executes local 4-bit NF4 QLoRA fine-tuning tuned for 8GB RTX VRAM."""
     try:
@@ -179,8 +183,8 @@ def run_training(
     model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
 
     lora_config = LoraConfig(
-        r=16,
-        lora_alpha=32,
+        r=lora_r,
+        lora_alpha=lora_alpha,
         target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
         lora_dropout=0.05,
         bias="none",
@@ -209,8 +213,7 @@ def run_training(
             "gradient_accumulation_steps": 8,
             "gradient_checkpointing": True,
             "optim": "paged_adamw_8bit",
-            "warmup_steps": min(12, max(2, max_steps // 10)),
-            "warmup_ratio": 0.08,
+            "warmup_steps": min(18, max(4, max_steps // 10)),
             "lr_scheduler_type": "cosine",
             "weight_decay": 0.01,
             "max_grad_norm": 0.3,
@@ -219,19 +222,18 @@ def run_training(
             "bf16": use_bf16,
             "fp16": not use_bf16,
             "eval_strategy": "steps",
-            "eval_steps": max(10, min(40, max_steps // 2)),
+            "eval_steps": min(25, max(10, max_steps // 4)),
             "logging_steps": 10,
-            "save_strategy": "steps",
-            "save_steps": max(20, min(80, max_steps)),
-            "load_best_model_at_end": True,
+            "save_strategy": "no",
+            "load_best_model_at_end": False,
             "report_to": "none",
         }
         if "dataset_text_field" in sft_params:
             cfg_kwargs["dataset_text_field"] = "text"
         if "max_seq_length" in sft_params:
-            cfg_kwargs["max_seq_length"] = 1024
+            cfg_kwargs["max_seq_length"] = max_seq_length
         elif "max_length" in sft_params:
-            cfg_kwargs["max_length"] = 1024
+            cfg_kwargs["max_length"] = max_seq_length
         training_args = SFTConfig(**{k: v for k, v in cfg_kwargs.items() if k in sft_params})
     else:
         training_args = TrainingArguments(
@@ -249,11 +251,10 @@ def run_training(
             bf16=use_bf16,
             fp16=not use_bf16,
             eval_strategy="steps",
-            eval_steps=max(10, min(40, max_steps // 2)),
+            eval_steps=max(10, min(25, max_steps // 4)),
             logging_steps=10,
-            save_strategy="steps",
-            save_steps=max(20, min(80, max_steps)),
-            load_best_model_at_end=True,
+            save_strategy="no",
+            load_best_model_at_end=False,
             report_to="none",
         )
 
@@ -271,13 +272,14 @@ def run_training(
     if "dataset_text_field" in trainer_params:
         trainer_kwargs["dataset_text_field"] = "text"
     if "max_seq_length" in trainer_params:
-        trainer_kwargs["max_seq_length"] = 1024
+        trainer_kwargs["max_seq_length"] = max_seq_length
     # Do not pass peft_config again when model is already wrapped via get_peft_model
     trainer = SFTTrainer(**trainer_kwargs)
 
     if max_steps > 0:
-        print("[*] Starting Local 7B QLoRA Training on RTX GPU...")
-        trainer.train()
+        ckpt = resume_checkpoint if (resume_checkpoint and Path(resume_checkpoint).exists()) else None
+        print(f"[*] Starting Local 7B QLoRA Training on RTX GPU... (resume={ckpt})")
+        trainer.train(resume_from_checkpoint=ckpt)
 
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
@@ -301,9 +303,13 @@ if __name__ == "__main__":
     parser.add_argument("--model", default="unsloth/Qwen2.5-7B-Instruct-bnb-4bit", help="Base HuggingFace Model ID")
     parser.add_argument("--dataset", default="./training/paigen_chatml_dataset.jsonl", help="Dataset path")
     parser.add_argument("--output", default="./output/paigen-7b-lora", help="Output directory")
-    parser.add_argument("--steps", type=int, default=160, help="Training steps")
+    parser.add_argument("--steps", type=int, default=220, help="Training steps")
     parser.add_argument("--adapter-init", default="", help="Optional existing LoRA adapter dir to continue from")
-    parser.add_argument("--lr", type=float, default=1.5e-4, help="Learning rate")
+    parser.add_argument("--lr", type=float, default=1.2e-4, help="Learning rate")
+    parser.add_argument("--lora-r", type=int, default=32, help="LoRA rank r")
+    parser.add_argument("--lora-alpha", type=int, default=64, help="LoRA scaling alpha")
+    parser.add_argument("--max-seq-length", type=int, default=1024, help="Max token length")
+    parser.add_argument("--resume-checkpoint", default="", help="Optional Trainer checkpoint dir to resume step/optimizer state")
     parser.add_argument("--export-merged", default="", help="Optional output path for merged FP16/BF16 safetensors")
     parser.add_argument("--verify-only", action="store_true", help="Only verify chat template formatting")
     args = parser.parse_args()
@@ -319,4 +325,8 @@ if __name__ == "__main__":
             adapter_init=args.adapter_init,
             lr=args.lr,
             export_merged_dir=args.export_merged,
+            lora_r=args.lora_r,
+            lora_alpha=args.lora_alpha,
+            max_seq_length=args.max_seq_length,
+            resume_checkpoint=args.resume_checkpoint,
         )

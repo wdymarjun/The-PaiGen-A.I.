@@ -15,9 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description="Import quantized 7B QLoRA GGUF into Ollama")
     parser.add_argument("--name", default="paigen-ai-qlora", help="Target Ollama model name (default: paigen-ai-qlora)")
+    parser.add_argument("--gguf", default="output/paigen-7b-q4_k_m.gguf", help="Relative or absolute path to Q4_K_M GGUF")
     args = parser.parse_args()
 
-    gguf_path = ROOT / "output" / "paigen-7b-q4_k_m.gguf"
+    gguf_path = Path(args.gguf) if Path(args.gguf).is_absolute() else (ROOT / args.gguf)
     merged_dir = ROOT / "output" / "paigen-7b-merged"
     if not gguf_path.exists() and not merged_dir.exists():
         print(f"[!] Neither GGUF nor merged safetensors found in {ROOT / 'output'}")

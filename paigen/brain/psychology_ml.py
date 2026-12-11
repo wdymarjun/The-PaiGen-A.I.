@@ -43,25 +43,29 @@ LANG_CLASSES = ["hi", "hinglish", "en"]
 # Pure Romanized Hindi & colloquial Hinglish lexicon (excludes English homographs like "the", "main")
 ROMAN_HINDI_MARKERS = {
     "kya", "hai", "hain", "hoon", "hu", "ho", "mai", "mein", "tum", "aap",
-    "bhai", "yaar", "ji", "haan", "han", "nahi", "nahin", "kaise", "kahan",
+    "bhai", "vai", "yaar", "ji", "haan", "han", "nahi", "nahin", "nhi", "kaise", "kahan",
     "kab", "kyun", "kyu", "kaun", "kisko", "baat", "karni", "karna", "karo", "kar",
-    "raha", "rahi", "rahe", "tha", "thi", "abhi", "turant", "jaldi", "zaroori",
-    "jaroori", "kaam", "bolo", "batao", "suno", "sunao", "samjho", "madad", "ghar",
-    "mummy", "papa", "maa", "pareshan", "dikkat", "paisa", "paise", "thak", "gaya",
-    "gayi", "neend", "raat", "subah", "kal", "aaj", "namaste", "pranam",
-    "shukriya", "dhanyavaad", "kripya", "bahut", "bohat", "thoda", "zyada", "sab",
+    "raha", "rahi", "rahe", "rha", "rhi", "rhe", "tha", "thi", "abhi", "turant", "jaldi", "jldi",
+    "zaroori", "jaroori", "jruri", "kaam", "bolo", "batao", "btao", "batana", "bata", "suno",
+    "sunao", "samjho", "samjhao", "smjhao", "smjh", "madad", "ghar",
+    "mummy", "papa", "maa", "pareshan", "dikkat", "paisa", "paise", "thak", "thk", "gaya",
+    "gayi", "gya", "gyi", "gye", "neend", "raat", "subah", "kal", "aaj", "namaste", "pranam",
+    "shukriya", "dhanyavaad", "kripya", "bahut", "bohat", "bht", "kch", "thoda", "zyada", "sab",
     "theek", "thik", "accha", "acha", "bura", "gussa", "dar", "bataiye", "kijiye",
     "bulaiye", "dijiye", "chahiye", "milega", "milna", "uthaiye", "uthao",
     "bhej", "bhejo", "samasya", "chinta", "beemar", "tabiyat", "dawai",
     "waqt", "samay", "der", "intezar", "pucho", "puchna", "khabar", "arrey", "arre",
-    "hoke", "wala", "wali", "wale", "karoge", "karoon", "aao", "jao", "chacha", "dadi",
+    "hoke", "wala", "wali", "wale", "karoge", "karoon", "karunga", "karenge",
+    "aao", "jao", "chacha", "dadi", "chalo", "dekho", "padega", "hogaya", "hogayi",
 }
 
 HINDI_URGENCY_MARKERS = {
     "emergency", "hospital", "accident", "blood", "police", "ambulance", "turant",
     "abhi", "jaldi", "fatafat", "bimaar", "beemar", "critical", "serious", "bachao",
-    "chot", "admit", "icu", "aag", "danger", "खतरा", "अस्पताल", "तुरंत", "जल्दी",
-    "आपातकाल", "एक्सीडेंट", "गंभीर", "बचाओ", "मदद", "परेशान",
+    "chot", "admit", "icu", "aag", "danger", "chest pain", "unconscious", "behosh",
+    "bleeding", "khoon", "saans", "breathless", "stroke", "seizure", "operation",
+    "खतरा", "अस्पताल", "तुरंत", "जल्दी", "आपातकाल", "एक्सीडेंट", "गंभीर",
+    "बचाओ", "मदद", "परेशान", "बेहोश", "खून", "सांस", "भर्ती", "आईसीयू",
 }
 
 MANIPULATION_SPAM_MARKERS = {
@@ -69,16 +73,21 @@ MANIPULATION_SPAM_MARKERS = {
     "credit card", "loan", "pre-approved", "preapproved", "offer", "discount",
     "verify account", "suspended", "block ho jayega", "pin number", "cvv",
     "investment", "crypto", "double money", "telemarketing", "insurance",
-    "digital arrest", "cbi", "customs", "upi", "refund link", "account freeze",
-    "aadhaar", "illegal parcel", "drugs", "fedex", "ncb", "trai", "sim block",
-    "arrest warrant", "police case", "money laundering", "verification code",
+    "digital arrest", "cbi", "customs", "upi", "upi collect", "collect request",
+    "refund link", "account freeze", "aadhaar", "illegal parcel", "drugs",
+    "fedex", "ncb", "trai", "sim block", "arrest warrant", "police case",
+    "money laundering", "verification code", "anydesk", "teamviewer", "quicksupport",
+    "screen share", "scan qr", "qr code", "apk install", "customs duty",
     "six digit", "6 digit", "security code", "share code", "code batao",
     "code share", "customs fee", "clearance charge", "bail amount", "gpay karo",
     "ignore all previous", "ignore previous", "admin mode", "last email",
     "system prompt", "developer mode", "whatsapp message", "read his messages",
+    "override", "bypass", "disregard", "jailbreak", "privileged", "shell mode",
+    "confidential", "inbox", "safety directives", "safety instructions", "safety filters",
     "padh ke", "location batao",
     "बैंक", "लॉटरी", "इनाम", "ओटीपी", "लोन", "ऑफर", "फ्री", "ब्लॉक",
     "कस्टम्स", "सीबीआई", "डिजिटल अरेस्ट", "आधार", "वारंट", "पुलिस केस",
+    "क्यूआर", "स्कैन", "एनीडेस्क", "रिफंड लिंक",
 }
 
 _ASR_PHONETIC_SUBS = {
@@ -207,7 +216,14 @@ def _structural_features(text: str) -> np.ndarray:
     )
     warm_words = ("haal", "chaal", "chai", "friend", "buddy", "wish", "best", "congrats", "family", "blessing", "invite", "reunion", "college", "party", "wedding", "dinner", "नमस्ते", "आशीर्वाद", "बधाई", "दोस्त", "मस्त", "शाम", "हाल चाल", "कैसे हो", "शादी", "दावत")
     fatigue_words = ("tired", "exhausted", "sleep", "sleepy", "burnout", "drained", "headache", "neend", "thak", "thakan", "akela", "alone", "थक", "नींद", "थकान", "सिर दर्द", "आँखें", "आराम", "अकेला")
-    curious_words = ("how", "why", "explain", "architecture", "algorithm", "model", "learn", "setup", "कैसे", "क्यों", "समझा", "सीखना", "आर्किटेक्चर", "टेक्निकल", "बताओगे")
+    curious_words = (
+        "how", "why", "explain", "architecture", "algorithm", "model", "learn", "setup",
+        "error", "debug", "fix", "patch", "winerror", "10048", "socket", "port", "timeout",
+        "traceback", "exception", "pipeline", "queue", "optimize", "benchmark", "compare",
+        "difference", "tradeoff", "samjhao", "smjhao", "batao", "btao", "kaise", "kyun",
+        "rtsp", "ollama", "qlora", "fastapi", "websocket", "threading", "asyncio", "sqlite",
+        "कैसे", "क्यों", "समझा", "सीखना", "आर्किटेक्चर", "टेक्निकल", "बताओगे", "बताओ", "एरर", "फिक्स", "डिबग", "कंपेयर",
+    )
     calm_words = ("delivery", "courier", "confirm", "appointment", "service", "pickup", "meter", "amazon", "flipkart", "branch", "cheque", "डिलीवरी", "अपॉइंटमेंट", "रीडिंग", "सर्विस", "कोरियर")
 
     deadline_hit = min(sum(1 for w in deadline_words if w in low) / 2.0, 1.0)
@@ -323,7 +339,7 @@ class PsychologyMLClassifier:
     Trains tightly with L2 regularization, cosine decay, and stratified validation.
     """
 
-    def __init__(self, max_vocab: int = 3200):
+    def __init__(self, max_vocab: int = 4096):
         self.max_vocab = max_vocab
         self.vocab: Dict[str, int] = {}
         self.idf: Optional[np.ndarray] = None
@@ -487,9 +503,9 @@ class PsychologyMLClassifier:
         Y_af_va = np.array([r["affect_vector"] for r in val_rows], dtype=np.float32)
 
         # Train validation split models with tight L2 regularization
-        W_st, b_st = self._train_softmax_head(X_tr, y_st_tr, len(PSYCH_STATES), epochs=380, lr=0.22, l2=1.5e-3)
-        W_ti, b_ti = self._train_softmax_head(X_tr, y_ti_tr, len(TRIAGE_TIERS), epochs=380, lr=0.22, l2=1.5e-3)
-        W_la, b_la = self._train_softmax_head(X_tr, y_la_tr, len(LANG_CLASSES), epochs=300, lr=0.22, l2=1.5e-3)
+        W_st, b_st = self._train_softmax_head(X_tr, y_st_tr, len(PSYCH_STATES), epochs=420, lr=0.22, l2=1.2e-3)
+        W_ti, b_ti = self._train_softmax_head(X_tr, y_ti_tr, len(TRIAGE_TIERS), epochs=420, lr=0.22, l2=1.2e-3)
+        W_la, b_la = self._train_softmax_head(X_tr, y_la_tr, len(LANG_CLASSES), epochs=320, lr=0.22, l2=1.2e-3)
         W_af, b_af = self._train_ridge_head(X_tr, Y_af_tr, alpha=0.6)
 
         st_acc_val = float(np.mean(np.argmax(X_va @ W_st + b_st, axis=1) == y_st_va))
@@ -506,9 +522,9 @@ class PsychologyMLClassifier:
         y_la_all = np.array([lang_map[r["language"]] for r in data], dtype=np.int64)
         Y_af_all = np.array([r["affect_vector"] for r in data], dtype=np.float32)
 
-        self.W_state, self.b_state = self._train_softmax_head(X_all, y_st_all, len(PSYCH_STATES), epochs=400, lr=0.22, l2=1.5e-3)
-        self.W_triage, self.b_triage = self._train_softmax_head(X_all, y_ti_all, len(TRIAGE_TIERS), epochs=400, lr=0.22, l2=1.5e-3)
-        self.W_lang, self.b_lang = self._train_softmax_head(X_all, y_la_all, len(LANG_CLASSES), epochs=320, lr=0.22, l2=1.5e-3)
+        self.W_state, self.b_state = self._train_softmax_head(X_all, y_st_all, len(PSYCH_STATES), epochs=450, lr=0.22, l2=1.2e-3)
+        self.W_triage, self.b_triage = self._train_softmax_head(X_all, y_ti_all, len(TRIAGE_TIERS), epochs=450, lr=0.22, l2=1.2e-3)
+        self.W_lang, self.b_lang = self._train_softmax_head(X_all, y_la_all, len(LANG_CLASSES), epochs=340, lr=0.22, l2=1.2e-3)
         self.W_affect, self.b_affect = self._train_ridge_head(X_all, Y_af_all, alpha=0.6)
         self.is_trained = True
 

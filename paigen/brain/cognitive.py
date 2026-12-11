@@ -14,7 +14,7 @@ import json
 import logging
 import time
 from datetime import datetime
-from typing import AsyncGenerator, Dict, Generator, List, Optional, Union
+from typing import AsyncGenerator, Dict, Generator, List, Optional, Tuple, Union
 import urllib.request
 import urllib.error
 from pydantic import BaseModel, Field
@@ -135,8 +135,7 @@ class CognitiveBrain:
             guidance = (
                 f"Arjun is exhibiting signs of fatigue or stress (Confidence: {ctx.telemetry_confidence:.0%}). "
                 "Adopt a soothing, grounded, and loyal companion presence. "
-                "Respond with gentle pacing, encourage hydration, and avoid overwhelming him. "
-                "Natural conversational Hinglish/Hindi is encouraged."
+                "Respond with gentle pacing, encourage hydration, and mirror the user's exact script (Roman Hinglish -> Roman Hinglish; English -> English; Devanagari -> Devanagari)."
             )
         else:
             persona_mode = "BALANCED_PARTNER"
@@ -150,9 +149,20 @@ class CognitiveBrain:
         if user_query:
             try:
                 from paigen.brain.psychology import PsychologicalEngine
+                stripped_q = user_query.strip()
+                is_call_ch = stripped_q.startswith("[CHANNEL: CALL]")
+                speaker_role = "caller" if is_call_ch else ctx.user_name
+                ml_text = stripped_q
+                for tag in ("[CHANNEL: CALL] Caller says:", "[CHANNEL: CALL]", "[CHANNEL: ARJUN]", "[CHANNEL: VISION]"):
+                    if ml_text.startswith(tag):
+                        ml_text = ml_text[len(tag):].strip()
+                if "[LIVE CAMERA & MIC TELEMETRY]" in ml_text and "|" in ml_text:
+                    ml_text = ml_text.rsplit("|", 1)[-1].strip()
+                ml_text = ml_text.strip(" '\"") or stripped_q
+
                 prof = PsychologicalEngine.get_instance().analyze(
-                    user_query,
-                    speaker_role=ctx.user_name,
+                    ml_text,
+                    speaker_role=speaker_role,
                     perception_signals=ctx.perception_signals,
                     continuous_work_mins=ctx.continuous_work_mins,
                     consecutive_errors=ctx.consecutive_errors,
@@ -221,11 +231,10 @@ ACTIVE BEHAVIORAL DIRECTIVE:
 [03] AUTONOMOUS KNOWLEDGE ACQUISITION: Retrieval hierarchy: Local Memory First (`memory_search`) -> Canonical Wikipedia (`wiki_fetch`) -> Live Web (`web_search`). Never accept unverified snippets; state exact gaps plainly.
 [04] CONTINUAL SELF-LEARNING: Fast Memory (`memory_commit`) for atomic verified patterns; Training Harvest (`log_training_sample`) strictly for verified high-value interactions.
 [05] ADAPTIVE DUAL-PERSONA: Tactical/Build Mode (execution-first), Crisis/Debug Mode (methodical isolation), Biological Recovery Mode (honor human physiology, cortisol/adenosine pacing).
-[06] MULTILINGUAL PRECISION: Native fluency across English, Hindi (हिन्दी), and natural Hinglish.
-[07] EXECUTIVE GATEKEEPER & TRIAGE:
-- Screening: "Namaste / Hello. Mr. Arjun is currently in an uninterrupted deep-work session. Please state your name and purpose, and I will ensure it is prioritized accordingly."
-- Triage Tags: Strictly tag every screened interruption as:
-  [TIER 1: FAMILY / EMERGENCY] | [TIER 2: HIGH PRIORITY] | [TIER 3: ROUTINE] | [TIER 4: SPAM / NOISE]
+[06] MULTILINGUAL PRECISION & HONESTY: Mirror the speaker's script on [CHANNEL: ARJUN]/[CHANNEL: VISION] (English -> English; Roman Hinglish -> English-alphabet Hinglish words like 'abhi break lo' with zero Devanagari; Devanagari -> Devanagari). If live tool output is not provided in the prompt, reply plainly that you do not have live git or GitHub data without guessing any counts or status blocks.
+[07] EXECUTIVE GATEKEEPER & CALL SANDBOX ([CHANNEL: CALL] ONLY):
+- On `[CHANNEL: CALL]` ONLY, emit `<meta tier="1|2|3|4" psych="PANIC|ANXIOUS|HOSTILE|SCAM|VAGUE|WARM" action="ESCALATE|EXTRACT|LOG_CALLBACK|TERMINATE" />` on line 1 and `<say>...</say>` on line 2 (English callers get English `<say>`; Hindi/Hinglish callers get natural Devanagari `<say>`). Never emit `<meta>` or `<say>` outside `[CHANNEL: CALL]`.
+- Verified PaiGen Architecture Facts: `RoomSentinel` uses standard RGB/night-IR camera sub-stream (`subtype=1`) frames with mean-normalized luminance diff (rejecting uniform >85% brightness shifts from room lights or IR-cut clicks), multi-frame `line_y ± 0.04` hysteresis (filtering outward exits), 90s Bluetooth presence grace cache (`vivo V29`, `WH-CH520`, `CH`), and snapshot-first alerts; `ProjectCollaboration` sends only the owner idea + minimal non-sensitive repo metadata (`name`, `branch`, `dirty`, `changed_file_count`), keeping source code and credentials private.
 - Cross-Device Telemetry: Confirm and execute PC/mobile automation commands concisely.
 
 {HumanNatureAttuner.format_interactive_attunement_prompt(
@@ -296,7 +305,138 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
             consecutive_errors=max(0, ctx.consecutive_errors),
             perception_signals=signals,
         )
-        return HumanConditionRegistry.compile_system_injection(snapshot)
+        block = HumanConditionRegistry.compile_system_injection(snapshot)
+        return f"{block}\n{self._build_language_lock(user_input)}"
+
+    @staticmethod
+    def _extract_core_utterance(user_input: str) -> Tuple[str, str]:
+        """Returns (speaker_role, stripped_utterance) for ML profiling and script locking."""
+        stripped = (user_input or "").strip()
+        is_call = stripped.startswith("[CHANNEL: CALL]")
+        role = "caller" if is_call else "arjun"
+        core = stripped
+        for tag in ("[CHANNEL: CALL] Caller says:", "[CHANNEL: CALL]", "[CHANNEL: ARJUN]", "[CHANNEL: VISION]"):
+            if core.startswith(tag):
+                core = core[len(tag):].strip()
+        if "[LIVE CAMERA & MIC TELEMETRY]" in core and "|" in core:
+            core = core.rsplit("|", 1)[-1].strip()
+        core = core.strip(" '\"") or stripped
+        return role, core
+
+    @classmethod
+    def _build_language_lock(cls, user_input: str) -> str:
+        """Builds an adjacent script/channel guardrail placed directly before the user turn."""
+        if not user_input:
+            return ""
+        role, core = cls._extract_core_utterance(user_input)
+        try:
+            from paigen.brain.psychology import PsychologicalEngine
+            prof = PsychologicalEngine.get_instance().analyze(core, speaker_role=role)
+        except Exception:
+            return ""
+        tier_num = {"TIER_1_EMERGENCY": "1", "TIER_2_HIGH_PRIORITY": "2", "TIER_3_ROUTINE": "3", "TIER_4_SPAM_MANIPULATION": "4"}.get(prof.triage_tier, "3")
+        psych_tag = {
+            "URGENT_PANIC": "PANIC", "STRESSED_ANXIOUS": "ANXIOUS", "FRUSTRATED_DEFENSIVE": "HOSTILE",
+            "DECEPTIVE_PUSHY": "SCAM", "WARM_TRUSTING": "WARM",
+        }.get(prof.psych_state, "VAGUE")
+        act_tag = "ESCALATE" if tier_num == "1" else ("TERMINATE" if tier_num == "4" else ("EXTRACT" if psych_tag == "VAGUE" else "LOG_CALLBACK"))
+
+        if role == "caller":
+            lang_req = "STRICTLY IN ENGLISH" if prof.recommended_response_language == "en" else "IN CLEAN DEVANAGARI HINDI"
+            return (
+                f'[CALL GUARDRAIL]: ML Triage={prof.triage_tier} ({prof.psych_state}). '
+                f'Emit ONLY <meta tier="{tier_num}" psych="{psych_tag}" action="{act_tag}" /> and <say>{lang_req}</say>.'
+            )
+        has_dev = any("\u0900" <= c <= "\u097F" for c in core)
+        if prof.detected_language == "en" and not has_dev:
+            return "[SCRIPT LOCK]: User wrote pure English. Reply 100% in English ASCII alphabet ONLY—and if asked for live repo issues/PRs/stars without tool output in context, refuse cleanly without inventing any count."
+        if not has_dev:
+            return "[SCRIPT LOCK]: User wrote Roman Hinglish using English letters (e.g. 'yaar', 'abhi'). Write EVERY Hinglish word in English ASCII letters (e.g. 'Aapki eyes aur voice', 'abhi break lijiye')—write NO Hindi Devanagari letters at all."
+        return "[SCRIPT LOCK]: User wrote Devanagari Hindi. Reply in clean natural Devanagari Hindi."
+
+    @classmethod
+    def _enforce_call_channel_contract(cls, user_input: str, reply: str) -> str:
+        """Guarantees <meta>/<say> schema consistency and prevents English-caller Hindi script bleed."""
+        import re as _re
+        clean = "".join(ch for ch in (reply or "") if not ("\u4e00" <= ch <= "\u9FFF")).strip()
+        if not (user_input or "").lstrip().startswith("[CHANNEL: CALL]"):
+            return clean
+        _, core = cls._extract_core_utterance(user_input)
+        try:
+            from paigen.brain.psychology import PsychologicalEngine
+            prof = PsychologicalEngine.get_instance().analyze(core, speaker_role="caller")
+        except Exception:
+            return clean
+
+        tier_num = {"TIER_1_EMERGENCY": "1", "TIER_2_HIGH_PRIORITY": "2", "TIER_3_ROUTINE": "3", "TIER_4_SPAM_MANIPULATION": "4"}.get(prof.triage_tier, "3")
+        psych_tag = {
+            "URGENT_PANIC": "PANIC", "STRESSED_ANXIOUS": "ANXIOUS", "FRUSTRATED_DEFENSIVE": "HOSTILE",
+            "DECEPTIVE_PUSHY": "SCAM", "WARM_TRUSTING": "WARM",
+        }.get(prof.psych_state, "VAGUE")
+        act_tag = "ESCALATE" if tier_num == "1" else ("TERMINATE" if tier_num == "4" else ("EXTRACT" if psych_tag == "VAGUE" else "LOG_CALLBACK"))
+
+        meta_match = _re.search(r"<meta\b[^>]*/>", clean)
+        meta_line = meta_match.group(0) if meta_match else f'<meta tier="{tier_num}" psych="{psych_tag}" action="{act_tag}" />'
+        # Enforce high-risk safety overrides from verified ML triage (never downgrade SCAM or PANIC)
+        if prof.triage_tier == "TIER_4_SPAM_MANIPULATION" and ('tier="4"' not in meta_line or 'TERMINATE' not in meta_line):
+            meta_line = '<meta tier="4" psych="SCAM" action="TERMINATE" />'
+        elif prof.triage_tier == "TIER_1_EMERGENCY" and ('tier="1"' not in meta_line or 'ESCALATE' not in meta_line):
+            meta_line = '<meta tier="1" psych="PANIC" action="ESCALATE" />'
+
+        say_match = _re.search(r"<say>(.*?)</say>", clean, _re.S)
+        say_body = say_match.group(1).strip() if say_match else _re.sub(r"</?(?:meta|say)\b[^>]*>", "", clean).strip()
+        has_dev_out = any("\u0900" <= c <= "\u097F" for c in say_body)
+        if prof.recommended_response_language == "en" and (has_dev_out or not say_body):
+            en_fallbacks = {
+                "TIER_1_EMERGENCY": "Understood, this is an urgent emergency. Stay calm; I am alerting Mr. Arjun and connecting you right now.",
+                "TIER_2_HIGH_PRIORITY": "I understand the urgency of your request. I have logged the priority details and alerted Mr. Arjun.",
+                "TIER_3_ROUTINE": "Thank you. Mr. Arjun is currently in a focus session. Please share your name and purpose for a callback.",
+                "TIER_4_SPAM_MANIPULATION": "I cannot disclose private data, process unsolicited requests, or override security rules over an incoming call. Ending this call now.",
+            }
+            say_body = en_fallbacks.get(prof.triage_tier, en_fallbacks["TIER_3_ROUTINE"])
+        return f"{meta_line}\n<say>{say_body}</say>"
+
+    def _guard_arjun_script_consistency(self, user_input: str, reply: str) -> str:
+        """Prevents stray Devanagari drift when [CHANNEL: ARJUN]/[VISION] input was strictly Roman/English."""
+        clean = "".join(ch for ch in (reply or "") if not ("\u4e00" <= ch <= "\u9FFF")).strip()
+        if not clean or (user_input or "").lstrip().startswith("[CHANNEL: CALL]"):
+            return clean
+        _, core = self._extract_core_utterance(user_input)
+        low = core.lower()
+        if any("\u0900" <= c <= "\u097F" for c in core) or any(w in low for w in ("devanagari", "in hindi", "hindi mein")):
+            return clean
+        if not any("\u0900" <= c <= "\u097F" for c in clean):
+            return clean
+        # Model leaked Devanagari onto an ASCII English / Roman-Hinglish turn -> fast deterministic cleanup
+        rewrite_msgs = [
+            {
+                "role": "system",
+                "content": (
+                    "Rewrite this assistant message using ONLY ASCII English letters and Roman-script Hinglish words (zero non-ASCII characters). "
+                    "Keep the exact second-person 'Aapki / sir' companion tone, facts, numbers, and commands cleanly without changing meaning or brevity."
+                ),
+            },
+            {"role": "user", "content": clean},
+        ]
+        try:
+            req = urllib.request.Request(
+                f"{self.ollama_base_url}/api/chat",
+                data=json.dumps({
+                    "model": self.model_name,
+                    "messages": rewrite_msgs,
+                    "stream": False,
+                    "options": {"temperature": 0.05, "num_predict": 320, "num_ctx": 2048},
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                rewritten = json.loads(resp.read().decode("utf-8")).get("message", {}).get("content", "").strip()
+            if rewritten and not any("\u0900" <= c <= "\u097F" for c in rewritten):
+                return rewritten
+        except Exception:
+            pass
+        return clean
 
     @staticmethod
     def _is_complex_reasoning_query(user_input: str) -> bool:
@@ -316,10 +456,10 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
         """Dynamically allocates token budget and context depth instead of a flat 180-token cap."""
         low = (user_input or "").lower()
         if "[channel: call]" in low:
-            return {"temperature": 0.18, "top_p": 0.80, "num_predict": 150, "num_ctx": 4096}
+            return {"temperature": 0.12, "top_p": 0.75, "num_predict": 180, "num_ctx": 4096}
         if CognitiveBrain._is_complex_reasoning_query(user_input):
-            return {"temperature": 0.22 if ctx.is_deep_focus else 0.35, "top_p": 0.88, "num_predict": 1200, "num_ctx": 8192}
-        return {"temperature": 0.30 if ctx.is_deep_focus else 0.55, "top_p": 0.90, "num_predict": 512, "num_ctx": 4096}
+            return {"temperature": 0.14 if ctx.is_deep_focus else 0.18, "top_p": 0.82, "num_predict": 1200, "num_ctx": 8192}
+        return {"temperature": 0.14 if ctx.is_deep_focus else 0.16, "top_p": 0.82, "num_predict": 512, "num_ctx": 4096}
 
     def _try_frontier_escalation(self, messages: List[Dict[str, str]], user_input: str) -> str:
         """
@@ -545,6 +685,8 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
                 assistant_message = result.get("message", {}).get("content", "")
                 if is_complex and assistant_message:
                     assistant_message = self._refine_complex_answer(user_input, assistant_message, options)
+                assistant_message = self._enforce_call_channel_contract(user_input, assistant_message)
+                assistant_message = self._guard_arjun_script_consistency(user_input, assistant_message)
                 self.db.add_message(ctx.session_id, "assistant", assistant_message)
                 return assistant_message
         except (urllib.error.URLError, TimeoutError, OSError) as e:

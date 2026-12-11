@@ -133,11 +133,18 @@ class PsychologicalEngine:
         )
         active_model_names = [m.name for m in diagnosis.active_models]
 
-        lang_instruction = (
-            "Respond predominantly in natural, polite, crisp Hindi (Devanagari script, minimal English loanwords only where natural) because the speaker is communicating in Hindi/Hinglish."
-            if resp_lang == "hi"
-            else "Respond in crisp, articulate British-poised English."
-        )
+        has_devanagari = any("\u0900" <= c <= "\u097F" for c in (text or ""))
+        if resp_lang == "hi":
+            if speaker_role.lower() != "caller" and not has_devanagari:
+                lang_instruction = (
+                    "Mirror the user's Roman-script Hinglish cleanly (keep English technical, OS, and code terms as-is; never output Devanagari or CJK)."
+                )
+            else:
+                lang_instruction = (
+                    "Respond predominantly in natural, polite, crisp Hindi (Devanagari script, minimal English loanwords only where natural) because the speaker is communicating in Hindi/Hinglish."
+                )
+        else:
+            lang_instruction = "Respond 100% in crisp, articulate English (zero Devanagari or CJK characters)."
 
         neuro_line = (
             f"- Neuro-Philosophical Mode: {diagnosis.dominant_mode.value} ({diagnosis.highest_urgency.name}) | "
