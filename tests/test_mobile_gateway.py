@@ -284,6 +284,38 @@ class TestRemotePCController(unittest.TestCase):
             res = self.controller.execute_remote_command("nonexistent_action_xyz")
             self.assertEqual(res["status"], "success")
 
+    def test_remote_phone_whole_command_and_async_operator(self):
+        from paigen.senses.desktop_controller import DesktopController
+
+        sample_plan = {
+            "intent": "direct_plan",
+            "risk": "low",
+            "goal": "open chrome and search lo-fi beats",
+            "steps": [
+                {"action": "launch_app", "app_name": "chrome", "reason": "open chrome"},
+                {"action": "web_search", "query": "lo-fi beats", "platform": "google", "reason": "search beats"},
+            ],
+        }
+        with patch.object(DesktopController, "analyze_whole_command", return_value=sample_plan), \
+             patch.object(DesktopController, "launch_target", return_value=True), \
+             patch("webbrowser.open"):
+            res = self.controller.execute_remote_command("open chrome and search lo-fi beats")
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["action"], "desktop_operator")
+        self.assertIn("Executed 2 steps", res["reply"])
+        self.assertIn("steps", res)
+
+        evt = __import__("threading").Event()
+        with patch.object(DesktopController, "run_operator_loop", side_effect=lambda *_a, **_k: evt.wait(1.0) or "Completed"):
+            async_res = self.controller.execute_remote_command("async operator: open notepad and type hello")
+        evt.set()
+        self.assertEqual(async_res["action"], "desktop_operator_async")
+        self.assertIn("job_id", async_res)
+
+        stop_res = self.controller.execute_remote_command("stop operator")
+        self.assertEqual(stop_res["action"], "stop_operator")
+        DesktopController._OPERATOR_ABORT = False
+
 
 class TestGatewayEndpoints(AioHTTPTestCase):
     async def get_application(self):

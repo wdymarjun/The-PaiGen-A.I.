@@ -912,9 +912,55 @@ class RemotePCController:
                     "details": sub,
                 }
 
-            desktop_reply = DesktopController.execute_command(q_clean)
+            if any(w in low for w in ("stop operator", "abort operator", "cancel operator")):
+                DesktopController._OPERATOR_ABORT = True
+                return {
+                    "status": "success",
+                    "reply": "Operator loop abort signal sent safely.",
+                    "action": "stop_operator",
+                }
+
+            async_op_m = re.match(r"^(?:async|background)\s+operator\s*:\s*(.+)$", q_clean, re.IGNORECASE)
+            if async_op_m:
+                op_goal = async_op_m.group(1).strip()
+                sub = self.jobs.submit(
+                    "desktop_operator",
+                    DesktopController.run_operator_loop,
+                    op_goal,
+                )
+                return {
+                    "status": sub["status"],
+                    "job_id": sub["job_id"],
+                    "reply": f"Desktop operator started for '{op_goal}' (`{sub['job_id']}`). Poll `/api/jobs/{sub['job_id']}` for progress.",
+                    "action": "desktop_operator_async",
+                    "details": sub,
+                }
+
+            op_trace: List[str] = []
+            desktop_reply = DesktopController.execute_command(
+                q_clean,
+                status_callback=op_trace.append,
+            )
             if desktop_reply:
-                return {"status": "success", "reply": desktop_reply, "action": "desktop_controller"}
+                is_op = desktop_reply.startswith(
+                    (
+                        "Executed ",
+                        "Completed '",
+                        "Need user input to continue",
+                        "Aborted operator",
+                        "Reached max operator",
+                        "Staged action: Multi-step",
+                        "Staged action: Operator",
+                    )
+                )
+                resp: Dict[str, Any] = {
+                    "status": "success",
+                    "reply": desktop_reply,
+                    "action": "desktop_operator" if is_op else "desktop_controller",
+                }
+                if op_trace:
+                    resp["steps"] = op_trace
+                return resp
 
         # Tier 3: Screen & Active-Window Aware Cognitive Brain Query
         if any(w in low for w in ("what's on my pc", "what is on my screen", "read my screen", "active window")):

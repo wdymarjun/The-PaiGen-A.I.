@@ -23,6 +23,7 @@ import ctypes
 from ctypes import wintypes
 from difflib import SequenceMatcher
 import hashlib
+import inspect
 import io
 import json
 import logging
@@ -96,6 +97,22 @@ _SAFE_URI_PREFIXES = (
 )
 
 _SHELL_METACHAR_RE = re.compile(r"[&|;<>`$\n\r]")
+
+_COMPOUND_CONNECTOR_RE = re.compile(
+    r"(?:"
+    r"\s+(?:and\s+then|after\s+that|uske\s+baad)\s+"
+    r"|,\s*(?:then\s+)?"
+    r"|;\s*"
+    r"|\s+(?:and|aur|then|ke\s+baad)\s+(?=(?:open|launch|start|close|focus|switch|search|google|find|click|tap|double\s+click|right\s+click|press|type|write|enter|scroll|zoom|play|pause|wait|go\s+to|visit|navigate|select|copy|paste|save|minimize|maximize|refresh|kholo|khol|likho|dabao|bhejo|chalao)\b)"
+    r"|\b(?:khol\s*ke|kholke|kar\s*ke|karke)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_NATURAL_OPERATOR_HINT_RE = re.compile(
+    r"\b(?:kholo|khol\s+do|band\s+karo|likh\s+do|likho|daba\s+do|dabao|chala\s+do|chalao)\b",
+    re.IGNORECASE,
+)
 
 _STREAMING_TEMPLATES: Dict[str, str] = {
     "primevideo": "https://www.primevideo.com/search/ref=atv_nb_sr?phrase={q}",
@@ -783,7 +800,7 @@ class DesktopController(metaclass=_DesktopControllerMeta):
             return raw
 
     @classmethod
-    def _collect_uia_clickables(cls, max_items: int = 35) -> List[Dict[str, Any]]:
+    def _collect_uia_clickables(cls, max_items: int = 80) -> List[Dict[str, Any]]:
         """Traverses foreground window UIA tree breadth-first to collect labeled clickable rects."""
         if sys.platform != "win32":
             return []
@@ -801,7 +818,7 @@ class DesktopController(metaclass=_DesktopControllerMeta):
                     return []
                 queue: List[Tuple[Any, int]] = [(root, 0)]
                 visited = 0
-                while queue and visited < 300 and len(items) < max_items:
+                while queue and visited < 450 and len(items) < max_items:
                     ctrl, depth = queue.pop(0)
                     visited += 1
                     try:
@@ -827,13 +844,61 @@ class DesktopController(metaclass=_DesktopControllerMeta):
                                         "center": (cx, cy),
                                     })
                         if depth < 6:
-                            for child in (ctrl.GetChildren() or [])[:40]:
+                            for child in (ctrl.GetChildren() or [])[:50]:
                                 queue.append((child, depth + 1))
                     except Exception:
                         continue
         except Exception as exc:
             logger.debug("UIA clickable scan failed: %s", exc)
         return items
+
+    @classmethod
+    def _rank_uia_candidates(
+        cls,
+        goal: str,
+        candidates: List[Dict[str, Any]],
+        max_items: int = 30,
+    ) -> List[Dict[str, Any]]:
+        """Ranks UIA controls by relevance to the goal while preserving original `id` values."""
+        if not candidates:
+            return []
+        goal_low = re.sub(r"\s+", " ", (goal or "").lower()).strip()
+        if not goal_low:
+            return candidates[:max_items]
+
+        stop = {
+            "the", "and", "for", "with", "that", "this", "from", "into",
+            "please", "paigen", "open", "click", "press", "type", "on",
+            "to", "in", "my", "karo", "kholo", "aur", "par", "pe", "se",
+        }
+        all_tokens = re.findall(r"[a-z0-9]{2,}", goal_low)
+        goal_tokens = [t for t in all_tokens if t not in stop] or all_tokens
+        goal_set = set(goal_tokens)
+
+        high_value_types = {"Button", "Edit", "Hyperlink", "TabItem", "MenuItem"}
+        generic_names = {"button", "pane", "group", "custom", "edit", "image", ""}
+
+        def _score(idx_item: Tuple[int, Dict[str, Any]]) -> Tuple[float, int]:
+            idx, item = idx_item
+            name_low = re.sub(r"\s+", " ", (item.get("name") or "").lower()).strip()
+            ctype = item.get("type") or ""
+            score = 0.8 if ctype in high_value_types else 0.2
+            if name_low in generic_names:
+                score -= 2.0
+            else:
+                if len(name_low) >= 2 and name_low in goal_low:
+                    score += 10.0
+                name_tokens = set(re.findall(r"[a-z0-9]{2,}", name_low))
+                if goal_set and name_tokens:
+                    overlap = len(goal_set & name_tokens)
+                    score += overlap * 4.5
+                if goal_tokens:
+                    fuzzy = max(SequenceMatcher(None, t, name_low).ratio() for t in goal_tokens)
+                    score += fuzzy * 3.0
+            return (score, -idx)
+
+        ranked = sorted(enumerate(candidates), key=_score, reverse=True)
+        return [item for _, item in ranked[:max_items]]
 
     @classmethod
     def _match_uia_target(
@@ -1522,6 +1587,348 @@ class DesktopController(metaclass=_DesktopControllerMeta):
             return "Minimized all windows."
         return None
 
+    # ─── Holistic Whole-Command Analyzer & Compound Executor ──────────────────
+
+    @classmethod
+    def _looks_like_compound_command(cls, raw: str) -> bool:
+        """Detects multi-step English/Hinglish phone commands needing upfront whole-command analysis."""
+        text = (raw or "").strip()
+        if not text or cls.is_informational_question(text):
+            return False
+        low = text.lower()
+        if low.startswith(("whatsapp", "send whatsapp", "type this", "type out", "type exactly", "paste this", "paste text", "confirm", "cancel")):
+            return False
+        if any(k in low for k in ("whatsapp message", "message to ", "saying ")):
+            return False
+        return bool(_COMPOUND_CONNECTOR_RE.search(low))
+
+    @classmethod
+    def _parse_single_clause_step(cls, clause: str) -> Optional[Dict[str, Any]]:
+        """Maps a single normalized imperative clause into an atomic operator step."""
+        c = (clause or "").strip(" .,:;")
+        low = c.lower()
+        if not low:
+            return None
+
+        # Hinglish normalizations for deterministic offline fallback
+        low = re.sub(r"^(.+?)\s+(?:kholo|khol\s+do|khol|open\s+karo|launch\s+karo|start\s+karo|chalao|chala\s+do)$", r"open \1", low).strip()
+        low = re.sub(r"^(.+?)\s+(?:band\s+karo|close\s+karo)$", r"close \1", low).strip()
+        low = re.sub(r"^(?:(.+?)\s+)?scroll\s+(down|up)\s+karo$", r"scroll \2", low).strip()
+
+        if re.match(r"^(?:please\s+)?wait(?:\s+\d+(?:\.\d+)?\s*(?:s|sec|seconds?)?)?$", low):
+            return {"action": "wait", "reason": c}
+
+        if re.search(r"\bscroll\s+(up|higher|top)\b", low):
+            return {"action": "scroll", "direction": "up", "reason": "scroll up"}
+        if re.search(r"\bscroll\s+(down|lower|bottom)\b", low):
+            return {"action": "scroll", "direction": "down", "reason": "scroll down"}
+
+        if re.search(r"\bzoom\s+in\b", low):
+            return {"action": "hotkey", "combo": "ctrl+=", "reason": "zoom in"}
+        if re.search(r"\bzoom\s+out\b", low):
+            return {"action": "hotkey", "combo": "ctrl+-", "reason": "zoom out"}
+        if re.search(r"\bnew\s+tab\b", low):
+            return {"action": "hotkey", "combo": "ctrl+t", "reason": "new tab"}
+        if re.search(r"\bclose\s+(?:this\s+|the\s+)?tab\b", low):
+            return {"action": "hotkey", "combo": "ctrl+w", "reason": "close tab"}
+        if re.search(r"\bclose\s+(?:this\s+|the\s+)?window\b", low):
+            return {"action": "hotkey", "combo": "alt+f4", "reason": "close window"}
+        if re.search(r"\b(?:refresh|reload)\b", low):
+            return {"action": "hotkey", "combo": "ctrl+r", "reason": "refresh"}
+        if re.search(r"\b(?:play|pause|resume)(?:\s+(?:the\s+)?(?:video|music|audio))?$", low):
+            return {"action": "hotkey", "combo": "playpause", "reason": "play/pause"}
+        if re.search(r"\b(?:minimize\s+all|show\s+desktop)\b", low):
+            return {"action": "hotkey", "combo": "win+d", "reason": "minimize all"}
+        if re.search(r"^(?:press|hit)\s+(enter|return|esc|escape|space|tab)$", low):
+            key = low.split()[-1]
+            return {"action": "hotkey", "combo": "esc" if key == "escape" else ("enter" if key == "return" else key), "reason": low}
+        if re.search(r"\bsave(?:\s+(?:it|file|document))?\b", low):
+            return {"action": "hotkey", "combo": "ctrl+s", "reason": "save"}
+        if re.search(r"\bpaste(?:\s+(?:it|that|here))?\b", low):
+            return {"action": "hotkey", "combo": "ctrl+v", "reason": "paste"}
+        if re.search(r"\bcopy(?:\s+(?:it|that))?\b", low):
+            return {"action": "hotkey", "combo": "ctrl+c", "reason": "copy"}
+
+        m_switch = re.match(r"^(?:please\s+)?(?:switch\s+to|focus(?:\s+on)?|go\s+back\s+to|bring\s+up)\s+(.+)$", low)
+        if m_switch:
+            return {"action": "focus_window", "app_name": m_switch.group(1).strip(), "reason": c}
+
+        m_url = re.search(r"(?:open|go\s+to|visit|navigate\s+to)\s+(https?://[^\s]+|[a-zA-Z0-9-]+\.(?:com|org|net|io|ai|edu|gov|co|in)[^\s]*)", low)
+        if m_url:
+            site = m_url.group(1).strip()
+            if not site.startswith(("http://", "https://")):
+                site = "https://" + site
+            return {"action": "open_url", "url": site, "reason": f"open {site}"}
+
+        m_stream = re.match(r"^(?:please\s+)?(?:search|play|watch|listen\s+to)\s+(.+?)\s+on\s+(youtube|yt|spotify|netflix|prime\s*video|prime|hotstar|jiocinema)\b", low)
+        if m_stream:
+            plat = m_stream.group(2).replace(" ", "")
+            return {"action": "web_search", "query": m_stream.group(1).strip(), "platform": plat, "reason": c}
+
+        m_search = re.match(r"^(?:please\s+)?(?:search\s+for|search|google|look\s+up)\s+(.+)$", low)
+        if m_search:
+            q = re.sub(r"\s+search\s+karo$", "", m_search.group(1)).strip()
+            return {"action": "web_search", "query": q, "platform": "google", "reason": f"search '{q}'"}
+
+        m_hinglish_search = re.match(r"^(.+?)\s+par\s+(.+?)\s+(?:search|play)\s+karo$", low)
+        if m_hinglish_search:
+            plat = m_hinglish_search.group(1).strip().replace(" ", "")
+            q = m_hinglish_search.group(2).strip()
+            return {"action": "web_search", "query": q, "platform": plat, "reason": f"search '{q}' on {plat}"}
+
+        m_click = re.match(r"^(?:please\s+)?(?:find\s+and\s+)?(?:click|tap|press)\s+(?:on\s+)?(?:the\s+)?(.+)$", low)
+        if m_click:
+            tgt = re.sub(r"\b(?:button|link|icon|tab|option|it)\b", "", m_click.group(1)).strip()
+            if tgt:
+                return {"action": "click_target", "target": tgt, "reason": f"click '{tgt}'"}
+
+        m_type = re.match(r"^(?:please\s+)?(?:type|write|enter)\s+[\"']?(.+?)[\"']?$", c, re.IGNORECASE)
+        if m_type:
+            return {"action": "type_text", "text": m_type.group(1).strip(), "reason": "type text"}
+
+        m_open = re.match(r"^(?:please\s+)?(?:open|launch|start|run)\s+(.+)$", low)
+        if m_open:
+            app = m_open.group(1).strip()
+            if app not in ("it", "this", "that", "up"):
+                return {"action": "launch_app", "app_name": app, "reason": f"open {app}"}
+
+        return None
+
+    @classmethod
+    def _deterministic_compound_fallback(cls, raw: str) -> Optional[Dict[str, Any]]:
+        """Deterministic offline parser for multi-step commands when Ollama/Gemini are unavailable."""
+        prepped = re.sub(
+            r"([a-zA-Z0-9_\-\s]{2,28}?)\s+(?:khol\s*ke|kholke)\s+",
+            r"open \1 ; ",
+            (raw or "").strip(),
+            flags=re.IGNORECASE,
+        )
+        parts = re.split(
+            r"(?:\s+(?:and\s+then|after\s+that|uske\s+baad)\s+|,\s*(?:then\s+)?|;\s*"
+            r"|\s+(?:and|aur|then|ke\s+baad)\s+(?=(?:open|launch|start|close|focus|switch|search|google|find|click|tap|double\s+click|right\s+click|press|type|write|enter|scroll|zoom|play|pause|wait|go\s+to|visit|navigate|select|copy|paste|save|minimize|maximize|refresh|kholo|khol|likho|dabao|bhejo|chalao)\b))",
+            prepped,
+            flags=re.IGNORECASE,
+        )
+        steps: List[Dict[str, Any]] = []
+        for p in parts:
+            st = cls._parse_single_clause_step(p)
+            if st:
+                steps.append(st)
+        if not steps:
+            return None
+        high_combos = {"ctrl+w", "alt+f4", "ctrl+v", "ctrl+s", "del", "delete"}
+        has_risk = any(
+            s.get("action") in ("click_target", "type_text")
+            or (s.get("action") == "hotkey" and (s.get("combo") or "").lower() in high_combos)
+            for s in steps
+        )
+        return {
+            "intent": "direct_plan",
+            "risk": "high" if has_risk else "low",
+            "goal": raw.strip(),
+            "steps": steps[:5],
+        }
+
+    @classmethod
+    def analyze_whole_command(cls, raw: str, active_title: str = "") -> Optional[Dict[str, Any]]:
+        """
+        Holistically analyzes an entire phone/desktop command upfront via CHAT_MODEL
+        (or Gemini failover, then deterministic parser) before executing anything on screen.
+        """
+        if not raw or cls.is_informational_question(raw):
+            return None
+
+        title = active_title or cls._get_foreground_title() or "Unknown"
+        schema: Dict[str, Any] = {
+            "type": "object",
+            "properties": {
+                "intent": {"type": "string", "enum": ["direct_plan", "closed_loop_operator", "chat_only"]},
+                "risk": {"type": "string", "enum": ["low", "high"]},
+                "goal": {"type": "string"},
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": [
+                                    "launch_app",
+                                    "focus_window",
+                                    "open_url",
+                                    "web_search",
+                                    "click_target",
+                                    "type_text",
+                                    "hotkey",
+                                    "scroll",
+                                    "wait",
+                                ],
+                            },
+                            "app_name": {"type": "string"},
+                            "url": {"type": "string"},
+                            "query": {"type": "string"},
+                            "platform": {"type": "string"},
+                            "target": {"type": "string"},
+                            "text": {"type": "string"},
+                            "combo": {"type": "string"},
+                            "direction": {"type": "string"},
+                            "reason": {"type": "string"},
+                        },
+                        "required": ["action"],
+                    },
+                },
+            },
+            "required": ["intent", "risk", "goal", "steps"],
+        }
+
+        prompt = (
+            f"Analyze the ENTIRE user command (English or Hinglish) before acting on Windows.\n"
+            f"Active Window: '{title}'\n"
+            f"Command: {raw}\n\n"
+            "Rules:\n"
+            "1. If it is conversational/knowledge chat, return intent='chat_only', steps=[].\n"
+            "2. If it can be broken into 1-5 deterministic steps (launch_app, focus_window, open_url, "
+            "web_search, click_target, type_text, hotkey, scroll, wait), return intent='direct_plan' with ordered steps.\n"
+            "3. Only use intent='closed_loop_operator' if the user wants dynamic multi-step screen exploration where UI targets aren't known upfront.\n"
+            "4. Set risk='high' if any step clicks/types/saves/pastes/closes windows or sends data."
+        )
+
+        payload = {
+            "model": CHAT_MODEL,
+            "stream": False,
+            "keep_alive": "90s",
+            "format": schema,
+            "messages": [{"role": "user", "content": prompt}],
+            "options": {"temperature": 0.05},
+        }
+        req = urllib.request.Request(
+            f"{OLLAMA_URL}/api/chat",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+                parsed = json.loads(res.get("message", {}).get("content", "{}"))
+                if isinstance(parsed, dict) and parsed.get("intent"):
+                    return parsed
+        except Exception:
+            try:
+                from paigen.brain import gemini_provider
+                if gemini_provider.is_configured():
+                    gem = gemini_provider.generate_json(prompt, schema)
+                    if isinstance(gem, dict) and gem.get("intent"):
+                        return gem
+            except Exception:
+                pass
+        return cls._deterministic_compound_fallback(raw)
+
+    @classmethod
+    def execute_compound_plan(
+        cls,
+        plan: Dict[str, Any],
+        raw_command: str = "",
+        status_callback: Optional[Callable[[str], None]] = None,
+    ) -> Optional[str]:
+        """Safely validates and executes a multi-step holistic command plan."""
+        if not plan:
+            return None
+        intent = (plan.get("intent") or "").strip().lower()
+        if intent == "chat_only":
+            return None
+        if intent == "closed_loop_operator":
+            goal = (plan.get("goal") or raw_command or "").strip()
+            return cls.run_operator_loop(goal, status_callback=status_callback) if goal else None
+
+        steps = [s for s in (plan.get("steps") or [])[:5] if isinstance(s, dict) and s.get("action")]
+        if not steps:
+            return None
+
+        dangerous_combos = {"ctrl+w", "alt+f4", "ctrl+v", "ctrl+s", "del", "delete"}
+        needs_confirm = (plan.get("risk") or "").lower() == "high" or any(
+            (s.get("action") or "").lower() in ("click_target", "type_text")
+            or ((s.get("action") or "").lower() == "hotkey" and (s.get("combo") or "").lower() in dangerous_combos)
+            for s in steps
+        )
+
+        def _run_all_steps() -> str:
+            completed: List[str] = []
+            for idx, st in enumerate(steps, start=1):
+                act = (st.get("action") or "").strip().lower()
+                if status_callback:
+                    status_callback(f"⚡ [Step {idx}/{len(steps)}]: {st.get('reason') or act}")
+
+                if act == "launch_app":
+                    app = str(st.get("app_name") or "").strip()
+                    resolved = cls._resolve_safe_app_target(app) if app else None
+                    if resolved and cls.launch_target(resolved):
+                        completed.append(f"opened {app}")
+                        time.sleep(0.35)
+                elif act == "focus_window":
+                    app = str(st.get("app_name") or "").strip()
+                    if app and cls._switch_to_app(app):
+                        completed.append(f"focused {app}")
+                        time.sleep(0.25)
+                elif act == "open_url":
+                    url = str(st.get("url") or "").strip()
+                    if url and not url.startswith(("http://", "https://")) and "." in url:
+                        url = "https://" + url
+                    if url.startswith(("http://", "https://")) and not _SHELL_METACHAR_RE.search(url):
+                        webbrowser.open(url)
+                        completed.append(f"opened {url}")
+                        time.sleep(0.35)
+                elif act == "web_search":
+                    q = str(st.get("query") or "").strip()
+                    plat = str(st.get("platform") or "google").lower().replace(" ", "")
+                    if q:
+                        tpl = _STREAMING_TEMPLATES.get(plat)
+                        url = tpl.format(q=urllib.parse.quote(q)) if tpl else f"https://www.google.com/search?q={urllib.parse.quote(q)}"
+                        webbrowser.open(url)
+                        completed.append(f"searched '{q}' on {plat}")
+                        time.sleep(0.35)
+                elif act == "click_target":
+                    tgt = str(st.get("target") or st.get("reason") or "").strip()
+                    if tgt and _has_input_backend():
+                        hit = cls.grounded_click(target_description=tgt)
+                        completed.append(hit or f"attempted click '{tgt}'")
+                        time.sleep(0.15)
+                elif act == "type_text":
+                    txt = str(st.get("text") or "")
+                    if txt and _has_input_backend() and cls._type_unicode(txt):
+                        completed.append(f"typed '{txt[:28]}'")
+                        time.sleep(0.15)
+                elif act == "hotkey":
+                    combo = str(st.get("combo") or "").strip().lower()
+                    if combo and _has_input_backend() and cls._send_hotkey(combo, allow_dangerous=needs_confirm):
+                        completed.append(f"pressed {combo}")
+                        time.sleep(0.15)
+                elif act == "scroll":
+                    if _has_input_backend():
+                        d = (st.get("direction") or "down").lower()
+                        cls._scroll_wheel(750 if d == "up" else -750)
+                        completed.append(f"scrolled {d}")
+                        time.sleep(0.10)
+                elif act == "wait":
+                    time.sleep(0.4)
+                    completed.append("waited")
+
+            if not completed:
+                return ""
+            return f"Executed {len(completed)} step{'s' if len(completed) != 1 else ''}: " + "; ".join(completed) + "."
+
+        if needs_confirm and cls.REQUIRE_CONFIRMATION:
+            summary = "; ".join(str(s.get("reason") or s.get("action")) for s in steps)
+            return cls.stage_action(
+                f"Multi-step plan: {summary}",
+                "compound_plan",
+                _run_all_steps,
+                status_callback=status_callback,
+            )
+
+        out = _run_all_steps()
+        return out or None
+
     # ─── Bounded Closed-Loop Operator Engine ──────────────────────────────────
 
     @classmethod
@@ -1532,15 +1939,31 @@ class DesktopController(metaclass=_DesktopControllerMeta):
         title: str,
         candidates: List[Dict[str, Any]],
         im: Optional["Image.Image"],
+        history: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """Requests one structured JSON operator step from Ollama."""
+        """Requests one structured JSON operator step from Ollama with ranked UIA + step history."""
         schema: Dict[str, Any] = {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["click_box", "type_text", "hotkey", "scroll", "wait", "done", "ask_user"],
+                    "enum": [
+                        "launch_app",
+                        "focus_window",
+                        "open_url",
+                        "click_box",
+                        "click_target",
+                        "type_text",
+                        "hotkey",
+                        "scroll",
+                        "wait",
+                        "done",
+                        "ask_user",
+                    ],
                 },
+                "app_name": {"type": "string"},
+                "url": {"type": "string"},
+                "target": {"type": "string"},
                 "box_id": {"type": "integer"},
                 "text": {"type": "string"},
                 "combo": {"type": "string"},
@@ -1551,17 +1974,25 @@ class DesktopController(metaclass=_DesktopControllerMeta):
             "required": ["action", "reason", "risk"],
         }
 
+        ranked = cls._rank_uia_candidates(goal, candidates, max_items=30)
         elements_text = "\n".join(
-            f"[{c['id']}] {c['name']} ({c['type']})" for c in candidates[:30]
+            f"[{c['id']}] {c['name']} ({c['type']})" for c in ranked
         ) or "(no labeled UIA controls)"
+
+        history_block = ""
+        if history:
+            history_block = "Recent Steps Already Taken:\n" + "\n".join(history[-4:]) + "\n\n"
 
         prompt = (
             f"Goal: {goal}\n"
             f"Step {step_num} | Active Window: '{title or 'Unknown'}'\n"
-            f"Clickable Elements:\n{elements_text}\n"
-            "Pick ONE next step using JSON schema. Mark destructive operations "
-            "(send message, delete, close window/tab, submit payment) as risk='high'. "
-            "Use action='done' when the goal is complete, or 'ask_user' if blocked."
+            f"{history_block}"
+            f"Top Relevant Clickable Elements:\n{elements_text}\n"
+            "Pick ONE efficient next step using the JSON schema. Avoid repeating a step that had [NO VISUAL CHANGE]. "
+            "Prefer 'launch_app'/'focus_window'/'open_url' when switching apps or opening pages; "
+            "use 'click_box' (with exact [id]) or 'click_target' for UI buttons. "
+            "Mark destructive operations (send message, delete, close window/tab, submit payment) as risk='high'. "
+            "Use action='done' as soon as the goal is satisfied, or 'ask_user' if blocked."
         )
 
         msg: Dict[str, Any] = {"role": "user", "content": prompt}
@@ -1608,12 +2039,13 @@ class DesktopController(metaclass=_DesktopControllerMeta):
         goal: str,
         max_steps: int = 6,
         status_callback: Optional[Callable[[str], None]] = None,
-        planner_fn: Optional[Callable[[str, int, str, List[Dict[str, Any]], Any], Dict[str, Any]]] = None,
+        planner_fn: Optional[Callable[..., Dict[str, Any]]] = None,
         state_observer: Optional[Callable[[], Tuple[str, Optional[str], Any, List[Dict[str, Any]]]]] = None,
     ) -> str:
         """
         Bounded Observe -> Plan -> Act -> Verify desktop operator loop:
         - Hard-capped at `max_steps` (default 6).
+        - Ranks UIA controls by goal relevance and passes prior step outcomes to the planner.
         - Stages high-risk steps through ActionStager when REQUIRE_CONFIRMATION is enabled.
         - Aborts cleanly after 2 consecutive no-op steps where title & screen hash are unchanged.
         - Aborts immediately on Win32 corner failsafe (<=2px, <=2px) or `_OPERATOR_ABORT`.
@@ -1622,6 +2054,16 @@ class DesktopController(metaclass=_DesktopControllerMeta):
         stagnant_steps = 0
         steps_cap = max(1, min(int(max_steps), 10))
         plan_fn = planner_fn or cls._plan_operator_step
+        history: List[str] = []
+
+        accepts_history = False
+        try:
+            sig = inspect.signature(plan_fn)
+            accepts_history = "history" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except Exception:
+            accepts_history = False
 
         def _default_observe():
             t, h, img = cls._capture_state_signature()
@@ -1637,7 +2079,10 @@ class DesktopController(metaclass=_DesktopControllerMeta):
 
             before_title, before_hash, im, candidates = observe_fn()
             try:
-                plan = plan_fn(goal, step, before_title, candidates, im) or {}
+                if accepts_history:
+                    plan = plan_fn(goal, step, before_title, candidates, im, history=list(history)) or {}
+                else:
+                    plan = plan_fn(goal, step, before_title, candidates, im) or {}
             except Exception as exc:
                 return f"Operator planner error at step {step}: {exc}"
 
@@ -1655,22 +2100,50 @@ class DesktopController(metaclass=_DesktopControllerMeta):
             is_high_risk = risk == "high" or combo in ("alt+f4", "ctrl+w", "del", "delete")
 
             def _exec_single_step() -> str:
+                if action == "launch_app":
+                    app = str(plan.get("app_name") or plan.get("target") or "").strip()
+                    if not app:
+                        return "Skipped launch_app: empty app_name."
+                    res = cls.launch_app(app)
+                    time.sleep(0.45)
+                    return res
+                if action == "focus_window":
+                    app = str(plan.get("app_name") or plan.get("target") or "").strip()
+                    if not app:
+                        return "Skipped focus_window: empty app_name."
+                    ok = cls._switch_to_app(app)
+                    if ok:
+                        time.sleep(0.25)
+                        return f"Focused '{app}'."
+                    return f"Could not focus '{app}'."
+                if action == "open_url":
+                    url = str(plan.get("url") or "").strip()
+                    if url.startswith(("http://", "https://")) and not _SHELL_METACHAR_RE.search(url):
+                        ok = cls.launch_target(url)
+                        if ok:
+                            time.sleep(0.45)
+                            return f"Opened {url}."
+                    return f"Refused invalid URL '{url}'."
                 if action == "click_box":
                     bid = int(plan.get("box_id", 0) or 0)
                     res = cls.grounded_click(target_description=reason, box_id=bid or None, candidates=candidates)
                     return res or f"No match for box_id={bid}."
-                elif action == "type_text":
+                if action == "click_target":
+                    tgt = str(plan.get("target") or reason).strip()
+                    res = cls.grounded_click(target_description=tgt, candidates=candidates)
+                    return res or f"Target '{tgt}' not found."
+                if action == "type_text":
                     txt = str(plan.get("text") or "")
                     cls._type_unicode(txt)
                     return f"Typed {len(txt)} chars."
-                elif action == "hotkey":
+                if action == "hotkey":
                     ok = cls._send_hotkey(combo, allow_dangerous=True)
                     return f"Pressed {combo}." if ok else f"Failed hotkey {combo}."
-                elif action == "scroll":
+                if action == "scroll":
                     direction = (plan.get("direction") or "down").lower()
                     cls._scroll_wheel(600 if direction == "up" else -600)
                     return f"Scrolled {direction}."
-                elif action == "wait":
+                if action == "wait":
                     time.sleep(0.4)
                     return "Waited briefly."
                 return f"Unsupported action '{action}'."
@@ -1685,11 +2158,16 @@ class DesktopController(metaclass=_DesktopControllerMeta):
 
             if status_callback:
                 status_callback(f"🤖 [Operator {step}/{steps_cap}]: {reason}")
-            _exec_single_step()
+            step_outcome = _exec_single_step()
             time.sleep(0.15)
 
             after_title, after_hash, _, _ = observe_fn()
-            if before_hash is not None and after_hash == before_hash and after_title == before_title:
+            no_change = before_hash is not None and after_hash == before_hash and after_title == before_title
+            history.append(
+                f"Step {step}: {action} ({reason}) -> {step_outcome}"
+                + (" [NO VISUAL CHANGE]" if no_change else f" [window='{after_title or before_title}']")
+            )
+            if no_change:
                 stagnant_steps += 1
                 if stagnant_steps >= 2:
                     return f"Aborted operator loop after 2 consecutive no-op steps for '{goal}'."
@@ -1753,6 +2231,14 @@ class DesktopController(metaclass=_DesktopControllerMeta):
         op_match = re.match(r"^(?:operator|auto\s+step|complete\s+task)\s*:\s*(.+)$", raw, re.IGNORECASE)
         if op_match:
             return cls.run_operator_loop(op_match.group(1).strip(), status_callback=status_callback)
+
+        # ── 0c. Holistic Whole-Command Analysis (Multi-Step / Compound) ───────
+        if cls._looks_like_compound_command(raw):
+            whole_plan = cls.analyze_whole_command(raw)
+            if whole_plan:
+                compound_reply = cls.execute_compound_plan(whole_plan, raw_command=raw, status_callback=status_callback)
+                if compound_reply:
+                    return compound_reply
 
         # ── 1. Live Screen Analysis ───────────────────────────────────────────
         if (
@@ -2108,12 +2594,20 @@ class DesktopController(metaclass=_DesktopControllerMeta):
                     resolved = cls._resolve_safe_app_target(candidate)
                     if resolved and cls.launch_target(resolved):
                         return f"Executed: opened {candidate}."
+                    return None
 
-        # ── 15. Cognitive AI Action Planner Fallback (CHAT_MODEL) ─────────────
+        # ── 15. Cognitive AI Action & Holistic Intent Fallback (CHAT_MODEL) ───
         action_plan = cls._plan_action_with_llm(raw)
         if action_plan:
             planned_reply = cls._execute_planned_action(action_plan, raw_command=raw)
             if planned_reply:
                 return planned_reply
+
+        if _NATURAL_OPERATOR_HINT_RE.search(clean_cmd):
+            whole_plan = cls.analyze_whole_command(raw)
+            if whole_plan:
+                holistic_reply = cls.execute_compound_plan(whole_plan, raw_command=raw, status_callback=status_callback)
+                if holistic_reply:
+                    return holistic_reply
 
         return None

@@ -233,6 +233,108 @@ class TestDesktopControllerHardening(unittest.TestCase):
             )
         self.assertIn("Completed 'type hi'", done_out)
 
+    def test_whole_command_multi_step_analysis_and_execution(self):
+        """Holistic phone command analyzes the full sequence and runs every step in order."""
+        plan_payload = {
+            "intent": "direct_plan",
+            "risk": "low",
+            "goal": "open chrome and search lo-fi beats",
+            "steps": [
+                {"action": "launch_app", "app_name": "chrome", "reason": "open chrome"},
+                {"action": "web_search", "query": "lo-fi beats", "platform": "google", "reason": "search beats"},
+            ],
+        }
+        fake_resp = MagicMock()
+        fake_resp.read.return_value = json.dumps({"message": {"content": json.dumps(plan_payload)}}).encode("utf-8")
+        fake_resp.__enter__ = lambda s: s
+        fake_resp.__exit__ = lambda s, *_a: None
+
+        with patch("urllib.request.urlopen", return_value=fake_resp), \
+             patch.object(DesktopController, "launch_target", return_value=True) as mock_launch, \
+             patch("webbrowser.open") as mock_web:
+            out = DesktopController.execute_command("open chrome and search lo-fi beats")
+
+        self.assertIsNotNone(out)
+        self.assertIn("Executed 2 steps", out)
+        mock_launch.assert_called_once_with("chrome")
+        mock_web.assert_called_once_with("https://www.google.com/search?q=lo-fi%20beats")
+
+        # Offline fallback: Hinglish + multi-clause executes cleanly even when Ollama & Gemini are offline
+        DesktopController.REQUIRE_CONFIRMATION = False
+        try:
+            with patch("urllib.request.urlopen", side_effect=OSError("ollama offline")), \
+                 patch("paigen.brain.gemini_provider.is_configured", return_value=False), \
+                 patch.object(DesktopController, "launch_target", return_value=True) as mock_launch2, \
+                 patch("webbrowser.open") as mock_web2, \
+                 patch.object(DesktopController, "_scroll_wheel") as mock_scroll2, \
+                 patch("paigen.senses.desktop_controller._has_input_backend", return_value=True):
+                out_offline = DesktopController.execute_command("Chrome khol ke youtube.com open karo and scroll down")
+            self.assertIsNotNone(out_offline)
+            self.assertIn("Executed 3 steps", out_offline)
+            mock_launch2.assert_called_once_with("chrome")
+            mock_web2.assert_called_once_with("https://youtube.com")
+            mock_scroll2.assert_called_once()
+        finally:
+            DesktopController.REQUIRE_CONFIRMATION = True
+
+    def test_whole_command_high_risk_staging_and_chat_only(self):
+        """High-risk multi-step commands stage safely before execution; chat_only returns None."""
+        DesktopController.REQUIRE_CONFIRMATION = True
+        with patch("urllib.request.urlopen", side_effect=OSError("offline")), \
+             patch("paigen.brain.gemini_provider.is_configured", return_value=False), \
+             patch.object(DesktopController, "_type_unicode", return_value=True) as mock_type, \
+             patch("paigen.senses.desktop_controller._has_input_backend", return_value=True):
+            staged = DesktopController.execute_command("open notepad, type Hello Arjun, and save")
+        self.assertIsNotNone(staged)
+        self.assertIn("Staged action: Multi-step plan:", staged)
+        mock_type.assert_not_called()
+
+        with patch.object(
+            DesktopController,
+            "analyze_whole_command",
+            return_value={"intent": "chat_only", "risk": "low", "goal": "chat", "steps": []},
+        ):
+            self.assertIsNone(DesktopController.execute_command("open your mind and think"))
+
+    def test_uia_ranking_and_operator_history_launch_app(self):
+        """Goal-relevant UIA ranking promotes item #42 cleanly and operator tracks step history."""
+        cands = [
+            {"id": i, "name": f"Toolbar Spacer {i}", "type": "Pane", "rect": (0, i * 10, 40, i * 10 + 8), "center": (20, i * 10 + 4)}
+            for i in range(1, 45)
+        ]
+        cands[41] = {"id": 42, "name": "Publish Report", "type": "Button", "rect": (100, 420, 220, 455), "center": (160, 437)}
+        ranked = DesktopController._rank_uia_candidates("click the Publish Report button", cands, max_items=30)
+        self.assertEqual(len(ranked), 30)
+        self.assertEqual(ranked[0]["id"], 42)
+        self.assertEqual(ranked[0]["name"], "Publish Report")
+
+        seen_histories = []
+        fake_img = Image.new("RGB", (320, 180), color=(0, 0, 0))
+        steps_iter = iter([
+            {"action": "launch_app", "app_name": "notepad", "reason": "open editor", "risk": "low"},
+            {"action": "click_target", "target": "Publish Report", "reason": "click publish", "risk": "low"},
+            {"action": "done", "reason": "published", "risk": "low"},
+        ])
+        hashes = iter(["h1", "h2", "h2", "h3", "h3"])
+
+        def _history_aware_planner(goal, step, title, candidates, im, history=None):
+            seen_histories.append(list(history or []))
+            return next(steps_iter)
+
+        with patch.object(DesktopController, "launch_app", return_value="Launched notepad."), \
+             patch.object(DesktopController, "grounded_click", return_value="Clicked on 'Publish Report' via UIA at (160, 437)."), \
+             patch("paigen.senses.desktop_controller._has_input_backend", return_value=True):
+            res = DesktopController.run_operator_loop(
+                goal="open notepad and publish report",
+                max_steps=5,
+                planner_fn=_history_aware_planner,
+                state_observer=lambda: ("Desktop", next(hashes, "h3"), fake_img, cands),
+            )
+        self.assertIn("Completed 'open notepad and publish report'", res)
+        self.assertEqual(seen_histories[0], [])
+        self.assertTrue(seen_histories[1] and "launch_app" in seen_histories[1][0])
+        self.assertEqual(len(seen_histories[2]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
