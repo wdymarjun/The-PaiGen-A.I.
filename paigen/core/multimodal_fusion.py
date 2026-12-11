@@ -55,13 +55,18 @@ class VoiceSignal:
 
 @dataclass
 class VisualSignal:
-    """Visual perception snapshot extracted from live webcam + VLM/FACS."""
+    """Visual perception snapshot extracted from live webcam + VLM/FACS + Face Identity."""
 
     expression: str = "neutral"
     scene_summary: str = ""
     face_detected: bool = False
     motion_score: float = 0.0
     aus: List[str] = field(default_factory=list)
+    person_name: str = ""
+    identity_confidence: float = 0.0
+    bond_score: float = 15.0
+    noticed_details: List[str] = field(default_factory=list)
+    active_habits: List[str] = field(default_factory=list)
     timestamp: float = field(default_factory=time.time)
 
 
@@ -81,6 +86,11 @@ class MultimodalSnapshot:
     voice_psych_state: str
     detected_language: str
     prompt_context: str
+    recognized_person: str = ""
+    identity_confidence: float = 0.0
+    bond_score: float = 15.0
+    noticed_details: List[str] = field(default_factory=list)
+    active_habits: List[str] = field(default_factory=list)
 
 
 def extract_acoustic_features(raw_pcm_16le: bytes, sample_rate: int = 16000, transcript: str = "") -> Dict[str, float]:
@@ -146,8 +156,13 @@ class MultimodalAffectFusion:
         scene_summary: str = "",
         face_detected: bool = True,
         motion_score: float = 0.0,
+        person_name: str = "",
+        identity_confidence: float = 0.0,
+        bond_score: Optional[float] = None,
+        noticed_details: Optional[List[str]] = None,
+        active_habits: Optional[List[str]] = None,
     ) -> MultimodalSnapshot:
-        """Ingests one webcam/VLM observation into the EMA EmotionTracker."""
+        """Ingests one webcam/VLM/face-identity observation into the EMA EmotionTracker."""
         expr = (expression or "neutral").strip().lower()
         primary, val, aro, _ = _VISUAL_EMOTION_MAP.get(expr, ("neutral", 0.0, 0.45, []))
         aus, signals = self._infer_sensory_cues(expr, scene_summary)
@@ -162,12 +177,23 @@ class MultimodalAffectFusion:
                     confidence=conf,
                 )
             )
+            prev_person = self.last_visual.person_name if self.last_visual else ""
+            prev_id_conf = self.last_visual.identity_confidence if self.last_visual else 0.0
+            prev_bond = self.last_visual.bond_score if self.last_visual else 15.0
+            prev_details = list(self.last_visual.noticed_details) if self.last_visual else []
+            prev_habits = list(self.last_visual.active_habits) if self.last_visual else []
+
             self.last_visual = VisualSignal(
                 expression=expr,
                 scene_summary=(scene_summary or "").strip(),
                 face_detected=face_detected,
                 motion_score=float(motion_score),
                 aus=aus,
+                person_name=(person_name or prev_person).strip(),
+                identity_confidence=float(identity_confidence) if identity_confidence > 0 else prev_id_conf,
+                bond_score=float(bond_score) if bond_score is not None else prev_bond,
+                noticed_details=list(noticed_details) if noticed_details is not None else prev_details,
+                active_habits=list(active_habits) if active_habits is not None else prev_habits,
             )
             if expr in ("tired", "exhausted", "sad") or "eye_strain" in signals or "slouched_posture" in signals:
                 self._inferred_fatigue = min(1.0, max(self._inferred_fatigue * 0.5 + 0.42, 0.65 if expr != "sad" else 0.55))
@@ -272,15 +298,30 @@ class MultimodalAffectFusion:
             signals: List[str] = []
             vis_expr = "neutral"
             scene_line = ""
+            rec_person = ""
+            rec_conf = 0.0
+            bond_val = 15.0
+            rec_details: List[str] = []
+            rec_habits: List[str] = []
             if self.last_visual is not None and (now - self.last_visual.timestamp) <= max_visual_age_sec:
                 vis_expr = self.last_visual.expression
                 _, cues = self._infer_sensory_cues(self.last_visual.expression, self.last_visual.scene_summary)
                 signals.extend(cues)
+                rec_person = self.last_visual.person_name
+                rec_conf = self.last_visual.identity_confidence
+                bond_val = self.last_visual.bond_score
+                rec_details = list(self.last_visual.noticed_details)
+                rec_habits = list(self.last_visual.active_habits)
+                id_tag = f", person={rec_person} ({rec_conf:.0%}, bond={bond_val:.0f}/100)" if rec_person else ""
+                detail_tag = f" | Details: {'; '.join(rec_details[:2])}" if rec_details else ""
+                habit_tag = f" | Habits: {'; '.join(rec_habits[:2])}" if rec_habits else ""
                 scene_line = (
-                    f"Camera: face={'yes' if self.last_visual.face_detected else 'no'}, "
+                    f"Camera: face={'yes' if self.last_visual.face_detected else 'no'}{id_tag}, "
                     f"expr={self.last_visual.expression}"
                     + (f" ({','.join(self.last_visual.aus)})" if self.last_visual.aus else "")
                     + (f" | {self.last_visual.scene_summary[:140]}" if self.last_visual.scene_summary else "")
+                    + detail_tag
+                    + habit_tag
                 )
 
             if self._is_deep_focus and "sustained_deep_focus" not in signals:
@@ -333,4 +374,9 @@ class MultimodalAffectFusion:
                 voice_psych_state=voice_state,
                 detected_language=lang,
                 prompt_context=" | ".join(parts),
+                recognized_person=rec_person,
+                identity_confidence=round(rec_conf, 3),
+                bond_score=round(bond_val, 1),
+                noticed_details=rec_details,
+                active_habits=rec_habits,
             )

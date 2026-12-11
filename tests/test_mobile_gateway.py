@@ -127,6 +127,7 @@ class TestRemotePCController(unittest.TestCase):
 
     def test_differential_screen_capture_and_gestures(self):
         with patch.dict(os.environ, {"PAIGEN_DISABLE_DXGI": "1"}), \
+             patch("paigen.mobile.remote_control._get_cursor_norm", return_value=(0.5, 0.5)), \
              patch("paigen.mobile.remote_control._get_mss_instance", return_value=_make_fake_mss(False)):
             buf1, sig1, meta1 = self.controller.get_screen_frame_if_changed(force=True)
             self.assertIsInstance(buf1, bytes)
@@ -142,6 +143,7 @@ class TestRemotePCController(unittest.TestCase):
 
         # Red syntax squiggle/highlight pixel delta triggers 3-channel absdiff capture
         with patch.dict(os.environ, {"PAIGEN_DISABLE_DXGI": "1"}), \
+             patch("paigen.mobile.remote_control._get_cursor_norm", return_value=(0.5, 0.5)), \
              patch("paigen.mobile.remote_control._get_mss_instance", return_value=_make_fake_mss(True)):
             buf3, sig3, meta3 = self.controller.get_screen_frame_if_changed(prev_sig=sig2, force=False)
             self.assertIsInstance(buf3, bytes)

@@ -317,12 +317,19 @@
           <button class="btn btn-ghost btn-sm" onclick="sendMainQuery('cancel')">❌ Cancel Staged</button>
           <button class="btn btn-ghost btn-sm" style="grid-column:span 2;" onclick="runSelfUpgradeLlm()">🧬 Self-Study &amp; Upgrade LLM</button>
         </div>
-        <div style="display:flex;gap:8px;margin-top:8px;">
-          <input id="operatorGoalInp" class="inp" style="flex:1;padding:7px 10px;font-size:12px;" placeholder="Bounded Operator task (e.g. Open Notepad and wait)..." />
-          <button class="btn btn-cyan btn-sm" onclick="runOperatorTask()">🤖 Run</button>
+        <div style="display:flex;gap:6px;margin-top:8px;">
+          <input id="operatorGoalInp" class="inp" style="flex:1;padding:7px 10px;font-size:12px;" placeholder="Holistic cmd (e.g. Open Chrome and search lo-fi beats)..." />
+          <button class="btn btn-cyan btn-sm" onclick="runOperatorTask(false)">🤖 Run</button>
+          <button class="btn btn-ghost btn-sm" onclick="runOperatorTask(true)" title="Run non-blocking async operator">⚡</button>
+          <button class="btn btn-ghost btn-sm" onclick="sendMainQuery('stop operator')" title="Abort active operator">⏹</button>
+        </div>
+        <div class="grid-3" style="margin-top:8px;">
+          <button class="btn btn-ghost btn-sm" onclick="sendMainQuery('remember my face as Arjun')">👁 Enroll Face</button>
+          <button class="btn btn-ghost btn-sm" onclick="sendMainQuery('who am i')">💙 Bond Check</button>
+          <button class="btn btn-ghost btn-sm" onclick="sendMainQuery('what have you noticed about me')">🧠 My Habits</button>
         </div>
         <div id="studioStatusBox" style="font-size:11px;color:var(--muted);margin-top:8px;padding:7px 9px;border:1px solid var(--border);border-radius:10px;background:#080808;">
-          Hover: Bezier window-aware navigation + UIA/SoM + 45s TTL safety ready.
+          Operator v6.0: Whole-command analysis + UIA/SoM + Visual Companion Bond ready.
         </div>
       </div>
 
@@ -2132,14 +2139,14 @@
       }
     }
 
-    async function runOperatorTask() {
+    async function runOperatorTask(isAsync = false) {
       const inp = document.getElementById('operatorGoalInp');
       const goal = (inp ? inp.value : '').trim();
       if (!goal) return;
       if (inp) inp.value = '';
       switchTab('tab-core');
-      addChatMsg('mainChatBox', `Operator: ${goal}`, 'user');
-      await sendMainQuery(`operator: ${goal}`);
+      addChatMsg('mainChatBox', `${isAsync ? 'Async Operator' : 'Operator'}: ${goal}`, 'user');
+      await sendMainQuery(isAsync ? `async operator: ${goal}` : goal);
       refreshStudioTelemetry();
     }
 
@@ -2157,7 +2164,7 @@
         try {
           const st = JSON.parse(PaiGenNative.getAppUpdateStatusJson());
           const shortH = (st.ota_bundle_sha256 || '').slice(0, 10) || 'built-in';
-          el.innerText = `Installed: v${st.version_name || '5.7.0'} (Build ${st.version_code || 14}) • OTA: ${shortH}`;
+          el.innerText = `Installed: v${st.version_name || '6.0.0'} (Build ${st.version_code || 18}) • OTA: ${shortH}`;
         } catch (e) {}
       }
     }

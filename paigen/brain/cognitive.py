@@ -200,6 +200,20 @@ class CognitiveBrain:
                 + "\nTreat these as past observations; ask the user to look again if current visual state matters.\n"
             )
 
+        companion_memory_block = ""
+        try:
+            from paigen.senses.visual_companion import VisualCompanion
+            vc = VisualCompanion(db_store=self.db)
+            pid_guess = VisualCompanion._slugify_person(ctx.user_name)
+            mem_text = vc.format_prompt_context(person_id=pid_guess if self.db.get_known_face(pid_guess) else None)
+            if mem_text:
+                companion_memory_block = f"\n{mem_text}\n"
+                summary = vc.get_active_memory_summary(person_id=pid_guess if self.db.get_known_face(pid_guess) else None)
+                if summary.get("recognized"):
+                    ctx.trust_score = max(float(ctx.trust_score), float(summary.get("bond_score", 15.0)))
+        except Exception as e:
+            logger.debug(f"Visual companion memory formatting skipped: {e}")
+
         learned_block = ""
         try:
             from paigen.brain.ai_style_trainer import load_learned_directives
@@ -244,7 +258,7 @@ ACTIVE BEHAVIORAL DIRECTIVE:
     trust_level=ctx.trust_score,
     forced_phase_name=override_phase
 )}
-{visual_context}
+{visual_context}{companion_memory_block}
 {psych_block}
 {cited_block}{learned_block}
 {HistoricalAdvisor.build_epistemic_system_prompt_addon()}

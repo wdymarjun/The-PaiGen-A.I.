@@ -13,6 +13,7 @@ Features:
 from contextlib import contextmanager
 from datetime import datetime
 import json
+import math
 from pathlib import Path
 import sqlite3
 import threading
@@ -112,6 +113,52 @@ class SQLiteWALStore:
                     question TEXT NOT NULL,
                     description TEXT NOT NULL,
                     FOREIGN KEY(session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+                );
+            """)
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS known_faces (
+                    person_id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    relation TEXT NOT NULL DEFAULT 'owner',
+                    embeddings_json TEXT NOT NULL DEFAULT '[]',
+                    first_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    sightings_count INTEGER NOT NULL DEFAULT 0,
+                    bond_score REAL NOT NULL DEFAULT 15.0,
+                    last_greeted_at REAL NOT NULL DEFAULT 0.0,
+                    notes_json TEXT NOT NULL DEFAULT '{}'
+                );
+            """)
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS person_details (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    person_id TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    detail_text TEXT NOT NULL,
+                    confidence REAL NOT NULL DEFAULT 0.60,
+                    occurrences INTEGER NOT NULL DEFAULT 1,
+                    first_noticed TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_noticed TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(person_id, category, detail_text),
+                    FOREIGN KEY(person_id) REFERENCES known_faces(person_id) ON DELETE CASCADE
+                );
+            """)
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS person_habits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    person_id TEXT NOT NULL,
+                    habit_key TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    time_bucket TEXT NOT NULL DEFAULT 'any',
+                    typical_hour REAL,
+                    frequency INTEGER NOT NULL DEFAULT 1,
+                    confidence REAL NOT NULL DEFAULT 0.35,
+                    last_observed TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(person_id, habit_key),
+                    FOREIGN KEY(person_id) REFERENCES known_faces(person_id) ON DELETE CASCADE
                 );
             """)
 
@@ -285,3 +332,262 @@ class SQLiteWALStore:
             cursor = conn.cursor()
             cursor.execute("SELECT key, value FROM user_overrides")
             return {row["key"]: row["value"] for row in cursor.fetchall()}
+
+    # ─── Visual Companion Identity, Detail & Habit Persistence ────────────────
+
+    @staticmethod
+    def _cosine_similarity(vec_a: List[float], vec_b: List[float]) -> float:
+        if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+            return 0.0
+        dot = sum(a * b for a, b in zip(vec_a, vec_b))
+        na = math.sqrt(sum(a * a for a in vec_a))
+        nb = math.sqrt(sum(b * b for b in vec_b))
+        if na <= 1e-8 or nb <= 1e-8:
+            return 0.0
+        return dot / (na * nb)
+
+    def upsert_known_face(
+        self,
+        person_id: str,
+        display_name: str,
+        embedding: Optional[List[float]] = None,
+        relation: str = "owner",
+        bond_delta: float = 0.0,
+        increment_sighting: bool = False,
+        max_embeddings: int = 8,
+    ) -> Dict[str, Any]:
+        """Stores or updates mathematical face descriptors (never raw camera pixels) and relational bond."""
+        pid = (person_id or "").strip().lower()
+        if not pid:
+            raise ValueError("person_id cannot be empty.")
+        clean_name = (display_name or pid.title()).strip()
+        clean_rel = (relation or "owner").strip().lower()
+
+        with self._lock, self._connection() as conn:
+            row = conn.execute("SELECT * FROM known_faces WHERE person_id = ?", (pid,)).fetchone()
+            if row is None:
+                emb_list: List[List[float]] = [list(map(float, embedding))] if embedding else []
+                init_bond = max(0.0, min(100.0, 15.0 + float(bond_delta)))
+                sightings = 1 if increment_sighting else 0
+                conn.execute(
+                    """
+                    INSERT INTO known_faces
+                        (person_id, display_name, relation, embeddings_json, sightings_count, bond_score)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (pid, clean_name, clean_rel, json.dumps(emb_list), sightings, init_bond),
+                )
+            else:
+                try:
+                    emb_list = json.loads(row["embeddings_json"] or "[]")
+                except Exception:
+                    emb_list = []
+                if embedding:
+                    new_vec = [round(float(x), 5) for x in embedding]
+                    # Append only if genuinely adds pose/lighting diversity (cosine < 0.965)
+                    most_sim = max((self._cosine_similarity(new_vec, e) for e in emb_list), default=0.0)
+                    if most_sim < 0.965:
+                        emb_list.append(new_vec)
+                        if len(emb_list) > max_embeddings:
+                            emb_list = emb_list[-max_embeddings:]
+                new_bond = max(0.0, min(100.0, float(row["bond_score"]) + float(bond_delta)))
+                sightings = int(row["sightings_count"]) + (1 if increment_sighting else 0)
+                conn.execute(
+                    """
+                    UPDATE known_faces
+                    SET display_name = ?,
+                        relation = ?,
+                        embeddings_json = ?,
+                        last_seen = CURRENT_TIMESTAMP,
+                        sightings_count = ?,
+                        bond_score = ?
+                    WHERE person_id = ?
+                    """,
+                    (clean_name, clean_rel, json.dumps(emb_list), sightings, new_bond, pid),
+                )
+
+            saved = conn.execute("SELECT * FROM known_faces WHERE person_id = ?", (pid,)).fetchone()
+            return self._decode_face_row(saved)
+
+    @staticmethod
+    def _decode_face_row(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
+        if row is None:
+            return None
+        d = dict(row)
+        try:
+            d["embeddings"] = json.loads(d.pop("embeddings_json", "[]") or "[]")
+        except Exception:
+            d["embeddings"] = []
+        try:
+            d["notes"] = json.loads(d.pop("notes_json", "{}") or "{}")
+        except Exception:
+            d["notes"] = {}
+        return d
+
+    def get_known_face(self, person_id: str) -> Optional[Dict[str, Any]]:
+        pid = (person_id or "").strip().lower()
+        with self._lock, self._connection() as conn:
+            row = conn.execute("SELECT * FROM known_faces WHERE person_id = ?", (pid,)).fetchone()
+            return self._decode_face_row(row)
+
+    def list_known_faces(self) -> List[Dict[str, Any]]:
+        with self._lock, self._connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM known_faces ORDER BY bond_score DESC, sightings_count DESC"
+            ).fetchall()
+            return [self._decode_face_row(r) for r in rows if r is not None]
+
+    def update_face_greeting_ts(self, person_id: str, ts: float) -> None:
+        pid = (person_id or "").strip().lower()
+        with self._lock, self._connection() as conn:
+            conn.execute(
+                "UPDATE known_faces SET last_greeted_at = ? WHERE person_id = ?",
+                (float(ts), pid),
+            )
+
+    def adjust_bond_score(self, person_id: str, delta: float) -> float:
+        pid = (person_id or "").strip().lower()
+        with self._lock, self._connection() as conn:
+            row = conn.execute("SELECT bond_score FROM known_faces WHERE person_id = ?", (pid,)).fetchone()
+            if row is None:
+                return 0.0
+            new_score = max(0.0, min(100.0, float(row["bond_score"]) + float(delta)))
+            conn.execute("UPDATE known_faces SET bond_score = ? WHERE person_id = ?", (new_score, pid))
+            return round(new_score, 2)
+
+    def record_person_detail(
+        self,
+        person_id: str,
+        category: str,
+        detail_text: str,
+        confidence: float = 0.65,
+    ) -> None:
+        """Records or reinforces a noticed visual detail without storing raw frames."""
+        pid = (person_id or "").strip().lower()
+        cat = (category or "appearance").strip().lower()
+        txt = (detail_text or "").strip()
+        if not pid or not txt:
+            return
+        conf = max(0.1, min(0.99, float(confidence)))
+
+        with self._lock, self._connection() as conn:
+            row = conn.execute("SELECT 1 FROM known_faces WHERE person_id = ?", (pid,)).fetchone()
+            if row is None:
+                conn.execute(
+                    "INSERT INTO known_faces (person_id, display_name, relation) VALUES (?, ?, 'owner')",
+                    (pid, pid.title()),
+                )
+            conn.execute(
+                """
+                INSERT INTO person_details (person_id, category, detail_text, confidence, occurrences)
+                VALUES (?, ?, ?, ?, 1)
+                ON CONFLICT(person_id, category, detail_text) DO UPDATE SET
+                    occurrences = occurrences + 1,
+                    confidence = MIN(0.99, MAX(person_details.confidence, excluded.confidence) + 0.06),
+                    last_noticed = CURRENT_TIMESTAMP
+                """,
+                (pid, cat, txt[:180], conf),
+            )
+
+    def get_person_details(self, person_id: str, limit: int = 12) -> List[Dict[str, Any]]:
+        pid = (person_id or "").strip().lower()
+        with self._lock, self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT category, detail_text, confidence, occurrences, first_noticed, last_noticed
+                FROM person_details
+                WHERE person_id = ?
+                ORDER BY occurrences DESC, last_noticed DESC
+                LIMIT ?
+                """,
+                (pid, int(limit)),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def record_person_habit(
+        self,
+        person_id: str,
+        habit_key: str,
+        description: str,
+        time_bucket: str = "any",
+        observed_hour: Optional[float] = None,
+    ) -> None:
+        """Learns recurring user behavioral habits with asymptotic confidence + EMA typical hour."""
+        pid = (person_id or "").strip().lower()
+        hkey = (habit_key or "").strip().lower()
+        desc = (description or "").strip()
+        if not pid or not hkey or not desc:
+            return
+
+        with self._lock, self._connection() as conn:
+            if conn.execute("SELECT 1 FROM known_faces WHERE person_id = ?", (pid,)).fetchone() is None:
+                conn.execute(
+                    "INSERT INTO known_faces (person_id, display_name, relation) VALUES (?, ?, 'owner')",
+                    (pid, pid.title()),
+                )
+            existing = conn.execute(
+                "SELECT frequency, typical_hour FROM person_habits WHERE person_id = ? AND habit_key = ?",
+                (pid, hkey),
+            ).fetchone()
+            if existing is None:
+                freq = 1
+                conf = round(1.0 - math.exp(-freq / 3.5), 3)
+                conn.execute(
+                    """
+                    INSERT INTO person_habits
+                        (person_id, habit_key, description, time_bucket, typical_hour, frequency, confidence)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (pid, hkey, desc[:200], time_bucket, observed_hour, freq, conf),
+                )
+            else:
+                freq = int(existing["frequency"]) + 1
+                conf = round(min(0.98, 1.0 - math.exp(-freq / 3.5)), 3)
+                prev_hr = existing["typical_hour"]
+                if observed_hour is not None and prev_hr is not None:
+                    # Circular-safe linear EMA for same time-of-day window
+                    new_hr = round(0.30 * float(observed_hour) + 0.70 * float(prev_hr), 2)
+                elif observed_hour is not None:
+                    new_hr = round(float(observed_hour), 2)
+                else:
+                    new_hr = prev_hr
+                conn.execute(
+                    """
+                    UPDATE person_habits
+                    SET description = ?,
+                        time_bucket = ?,
+                        typical_hour = ?,
+                        frequency = ?,
+                        confidence = ?,
+                        last_observed = CURRENT_TIMESTAMP
+                    WHERE person_id = ? AND habit_key = ?
+                    """,
+                    (desc[:200], time_bucket, new_hr, freq, conf, pid, hkey),
+                )
+
+    def get_person_habits(
+        self,
+        person_id: str,
+        min_frequency: int = 1,
+        limit: int = 10,
+    ) -> List[Dict[str, Any]]:
+        pid = (person_id or "").strip().lower()
+        with self._lock, self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT habit_key, description, time_bucket, typical_hour, frequency, confidence, last_observed
+                FROM person_habits
+                WHERE person_id = ? AND frequency >= ?
+                ORDER BY confidence DESC, frequency DESC, last_observed DESC
+                LIMIT ?
+                """,
+                (pid, int(min_frequency), int(limit)),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def forget_person(self, person_id: str) -> bool:
+        """Deletes all stored face descriptors, details, and habits for privacy control."""
+        pid = (person_id or "").strip().lower()
+        with self._lock, self._connection() as conn:
+            cursor = conn.execute("DELETE FROM known_faces WHERE person_id = ?", (pid,))
+            return cursor.rowcount > 0

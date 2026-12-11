@@ -920,6 +920,30 @@ class RemotePCController:
                     "action": "stop_operator",
                 }
 
+            enroll_m = re.search(
+                r"(?:remember\s+(?:my|this)\s+face(?:\s+as)?|enroll\s+(?:my\s+)?face(?:\s+as)?)\s*([a-zA-Z0-9_\-\s]*)$",
+                q_clean,
+                re.IGNORECASE,
+            )
+            if enroll_m:
+                target_name = enroll_m.group(1).strip() or "Arjun"
+                try:
+                    from paigen.senses.camera import capture_and_understand_user
+                    res = capture_and_understand_user(enroll_as=target_name, ollama_base_url=self.brain.ollama_base_url)
+                    if res.get("recognized"):
+                        return {
+                            "status": "success",
+                            "reply": (
+                                f"Enrolled & recognized {res['display_name']} locally (no photos saved). "
+                                f"Familiarity: {res['familiarity']} (Bond {res['bond_score']:.0f}/100)."
+                            ),
+                            "action": "enroll_face",
+                            "details": res,
+                        }
+                    return {"status": "success", "reply": "Captured frame, but no clear frontal face was visible. Face the laptop camera and try again.", "action": "enroll_face"}
+                except Exception as exc:
+                    return {"status": "error", "reply": f"Face enrollment paused: {exc}", "action": "enroll_face"}
+
             async_op_m = re.match(r"^(?:async|background)\s+operator\s*:\s*(.+)$", q_clean, re.IGNORECASE)
             if async_op_m:
                 op_goal = async_op_m.group(1).strip()

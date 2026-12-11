@@ -391,11 +391,11 @@ class RoomSentinel:
         return None
 
     @classmethod
-    def _generate_welcome_text(cls) -> str:
+    def _generate_welcome_text(cls, person_name: str = "Arjun") -> str:
         hour = datetime.now().hour
         part = "morning" if hour < 12 else ("afternoon" if hour < 17 else "evening")
         prompt = (
-            f"Arjun just walked into his home room (good {part}). "
+            f"{person_name} just walked into the room (good {part}). "
             "Speak a crisp, warm 1-sentence J.A.R.V.I.S.-style welcome home greeting."
         )
         try:
@@ -429,7 +429,7 @@ class RoomSentinel:
                         return txt
             except Exception:
                 pass
-        return f"Welcome home, Arjun. Good {part}—PaiGen Room Sentinel is online."
+        return f"Welcome home, {person_name}. Good {part}—PaiGen Room Sentinel is online."
 
     @classmethod
     def _describe_visitor_frame(cls, frame_bgr) -> str:
@@ -508,6 +508,7 @@ class RoomSentinel:
         owner_checker: Optional[Callable[[], bool]] = None,
         person_detector: Optional[Callable[[Any], Optional[Tuple[int, int, int, int]]]] = None,
         speak_fn: Optional[Callable[[str], None]] = None,
+        face_verifier: Optional[Callable[[Any], Optional[Dict[str, Any]]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Evaluates a single frame through the hardened 3-stage pipeline:
@@ -593,7 +594,7 @@ class RoomSentinel:
         if not is_entry:
             return None
 
-        # Stage 3: Context Fusion + Per-Action Cooldown + Snapshot-First Resilience
+        # Stage 3: Context Fusion (Bluetooth + Edge Face Recognition) + Cooldown + Snapshot Resilience
         ts = time.monotonic() if now_ts is None else float(now_ts)
         try:
             owner_ok = bool((owner_checker or cls.is_owner_nearby)())
@@ -601,7 +602,35 @@ class RoomSentinel:
             logger.warning("Owner checker error (failing closed): %s", exc)
             owner_ok = False
 
-        action_type = "welcome" if (mode_now == "welcome" or (mode_now == "auto" and owner_ok)) else "security_alert"
+        recognized_name = ""
+        recognized_rel = ""
+        recognized_bond: Optional[float] = None
+        if face_verifier is not None or min(frame_bgr.shape[:2]) >= 48:
+            try:
+                if face_verifier is not None:
+                    f_res = face_verifier(frame_bgr) or {}
+                    if f_res.get("recognized"):
+                        recognized_name = str(f_res.get("display_name") or "")
+                        recognized_rel = str(f_res.get("relation") or "owner")
+                        recognized_bond = f_res.get("bond_score")
+                else:
+                    from paigen.senses.visual_companion import VisualCompanion
+                    vc = VisualCompanion.get_instance()
+                    if vc.db.list_known_faces():
+                        vm = vc.observe_frame(frame_bgr)
+                        if vm.recognized and vm.confidence >= 0.84:
+                            recognized_name = vm.display_name
+                            recognized_rel = vm.relation
+                            recognized_bond = vm.bond_score
+            except Exception as exc:
+                logger.debug("RoomSentinel face recognition skipped: %s", exc)
+
+        face_owner_ok = bool(recognized_name and recognized_rel in ("owner", "family", "friend"))
+        action_type = (
+            "welcome"
+            if (mode_now == "welcome" or (mode_now == "auto" and (owner_ok or face_owner_ok)))
+            else "security_alert"
+        )
 
         with tr._lock:
             last_act_ts = tr._last_trigger_by_action.get(action_type, -1e9)
@@ -612,10 +641,13 @@ class RoomSentinel:
         speaker = speak_fn or cls._speak
 
         if action_type == "welcome":
+            target_person = recognized_name or "Arjun"
             try:
+                greeting = cls._generate_welcome_text() if target_person == "Arjun" else cls._generate_welcome_text(person_name=target_person)
+            except TypeError:
                 greeting = cls._generate_welcome_text()
             except Exception:
-                greeting = "Welcome home, Arjun."
+                greeting = f"Welcome home, {target_person}."
             try:
                 speaker(greeting)
             except Exception as exc:
@@ -625,9 +657,12 @@ class RoomSentinel:
                 "channel": ch_now,
                 "action": "welcome",
                 "direction": "entering",
-                "owner_present": owner_ok,
+                "owner_present": owner_ok or face_owner_ok,
+                "recognized_person": recognized_name or "Arjun",
                 "message": greeting,
             }
+            if recognized_bond is not None:
+                ev["bond_score"] = recognized_bond
         else:
             snap_path = cls._save_alert_snapshot(frame_bgr)
             try:
@@ -648,6 +683,8 @@ class RoomSentinel:
                 "message": desc,
                 "snapshot": snap_path,
             }
+            if recognized_name:
+                ev["recognized_person"] = recognized_name
 
         with tr._lock:
             tr._recent_events.appendleft(ev)

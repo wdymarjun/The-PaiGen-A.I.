@@ -55,17 +55,19 @@ CLAP_MAX_GAP_S     = 0.40
 CLAP_MIN_RMS       = 0.015
 
 from paigen.senses.desktop_controller import DesktopController
+from paigen.senses.visual_companion import VisualCompanion
 from paigen.senses.voice_engine import VoiceEngine, clean_text_for_speech
 from paigen.brain.cognitive import CognitiveBrain, TelemetryContext
 from paigen.core.multimodal_fusion import MultimodalAffectFusion, extract_acoustic_features
 from paigen.database.sqlite_store import SQLiteWALStore
 
-# Initialize unified SQLite persistence, Voice Engine, Multimodal Affect Fusion, and Cognitive Brain
+# Initialize unified SQLite persistence, Voice Engine, Visual Companion, Affect Fusion, and Cognitive Brain
 db_store = SQLiteWALStore()
 brain = CognitiveBrain(model_name=CHAT_MODEL, ollama_base_url=OLLAMA_URL, db_store=db_store)
 telemetry = TelemetryContext(user_name="Arjun", session_id="face_gui_session")
 voice_engine = VoiceEngine.get_instance()
 multimodal_fusion = MultimodalAffectFusion(ema_alpha=0.35, window_size=30)
+visual_companion = VisualCompanion(db_store=db_store)
 
 # ─── Optional dependencies ────────────────────────────────────────────────────
 try:
@@ -240,8 +242,11 @@ class PaiState:
     motion_score:          float      = 0.0
     detected_user_emotion: str        = ""
     face_detected:         bool       = False
+    recognized_person:     str        = ""
+    bond_score:            float      = 15.0
     latest_frame_b64:      str        = ""
     latest_frame_ts:       float      = 0.0
+    latest_frame_bgr:      object     = None
     last_spoke_end_ts:     float      = 0.0
     speaking:              bool       = False
     clap_detected:         bool       = False
@@ -383,27 +388,49 @@ def _sync_telemetry_from_fusion() -> str:
     return snap.prompt_context
 
 
-def _apply_vision_description(desc: str, face_detected: bool, motion: float) -> None:
-    """Parses VLM expression + scene output into EMA MultimodalAffectFusion & NeonFace."""
-    state.vision_description = desc
-    detected = "neutral"
-    if "[EMOTION:" in desc:
-        try:
-            detected = desc.split("[EMOTION:")[1].split("]")[0].strip().lower()
-        except Exception:
-            pass
+def _apply_vision_description(
+    desc: str,
+    face_detected: bool,
+    motion: float,
+    structured_details: Optional[dict] = None,
+) -> None:
+    """Parses VLM expression, small visual details, and identity memory into Fusion & NeonFace."""
+    if structured_details:
+        summary_line = structured_details.get("scene_summary") or desc
+        state.vision_description = summary_line or desc
+        detected = str(structured_details.get("expression") or "neutral").strip().lower()
     else:
-        for e in ("happy", "smiling", "excited", "sad", "tired", "surprised", "focused", "angry", "confused"):
-            if e in desc.lower():
-                detected = e
-                break
+        state.vision_description = desc
+        detected = "neutral"
+        if "[EMOTION:" in desc:
+            try:
+                detected = desc.split("[EMOTION:")[1].split("]")[0].strip().lower()
+            except Exception:
+                pass
+        else:
+            for e in ("happy", "smiling", "excited", "sad", "tired", "surprised", "focused", "angry", "confused"):
+                if e in desc.lower():
+                    detected = e
+                    break
 
     state.detected_user_emotion = detected
+    mem = visual_companion.get_active_memory_summary()
+    if mem.get("recognized"):
+        state.recognized_person = str(mem.get("display_name") or "")
+        state.bond_score = float(mem.get("bond_score", 15.0))
+        telemetry.user_name = state.recognized_person or telemetry.user_name
+        telemetry.trust_score = max(telemetry.trust_score, state.bond_score)
+
     snap = multimodal_fusion.ingest_visual(
         expression=detected,
-        scene_summary=desc,
+        scene_summary=state.vision_description,
         face_detected=face_detected,
         motion_score=motion,
+        person_name=state.recognized_person,
+        identity_confidence=float(mem.get("confidence", 0.0)) if mem.get("recognized") else 0.0,
+        bond_score=state.bond_score if mem.get("recognized") else None,
+        noticed_details=list(mem.get("fresh_notices", []) or mem.get("details", [])[:3]) if mem.get("recognized") else None,
+        active_habits=list(mem.get("habits", [])[:2]) if mem.get("recognized") else None,
     )
     _sync_telemetry_from_fusion()
     em_map = {
@@ -416,6 +443,63 @@ def _apply_vision_description(desc: str, face_detected: bool, motion: float) -> 
     _set_emotion(em_map.get(snap.recommended_face_emotion, Emotion.IDLE))
 
 
+def _handle_camera_identity_command(user_text: str) -> Optional[str]:
+    """Handles live face enrollment, memory inspection, and forget-face commands safely."""
+    import re as _re
+
+    raw = (user_text or "").strip()
+    low = raw.lower()
+    if not low:
+        return None
+
+    m_enroll = _re.search(
+        r"(?:remember\s+(?:my|this)\s+face(?:\s+as)?|enroll\s+(?:my\s+)?face(?:\s+as)?|save\s+my\s+face(?:\s+as)?|mera\s+chehra\s+yaad\s+rakh(?:\s+as)?)\s*([a-zA-Z0-9_\-\s]*)$",
+        raw,
+        _re.IGNORECASE,
+    )
+    if m_enroll:
+        target_name = m_enroll.group(1).strip() or telemetry.user_name or "Arjun"
+        with frame_lock:
+            snap_bgr = state.latest_frame_bgr
+        if snap_bgr is None:
+            return "Turn on the camera first so I can see your face and remember you locally."
+        res = visual_companion.enroll_face(snap_bgr, display_name=target_name, relation="owner")
+        if res.get("status") == "success":
+            state.recognized_person = res["display_name"]
+            state.bond_score = float(res.get("bond_score", 20.0))
+            telemetry.user_name = res["display_name"]
+            telemetry.trust_score = max(telemetry.trust_score, state.bond_score)
+            return (
+                f"Got it, {res['display_name']}. I've learned your facial features locally (zero photos saved). "
+                f"Our bond is now {res['bond_score']:.0f}/100."
+            )
+        return res.get("message", "Could not lock onto your face clearly—please look toward the camera.")
+
+    if any(p in low for p in ("forget my face", "forget face memory", "delete my face")):
+        pid = visual_companion.active_person_id or VisualCompanion._slugify_person(telemetry.user_name)
+        ok = visual_companion.db.forget_person(pid)
+        visual_companion.active_person_id = None
+        visual_companion.active_display_name = ""
+        state.recognized_person = ""
+        return (
+            f"Done—cleared stored face descriptors, noticed details, and habit memory for {pid}."
+            if ok
+            else "No stored face memory found to clear."
+        )
+
+    if any(p in low for p in ("who am i", "do you recognize me", "do you know who i am", "pehchana mujhe")):
+        mem = visual_companion.get_active_memory_summary()
+        if not mem.get("recognized"):
+            return "I don't have a matched face yet. Enable the camera and say 'remember my face as Arjun'."
+        details_txt = ", ".join(mem.get("details", [])[:3]) or "still learning your everyday details"
+        return (
+            f"You're {mem['display_name']} — {mem['familiarity']} "
+            f"(Bond {mem['bond_score']:.0f}/100, seen {mem['sightings_count']} times). "
+            f"Things I've noticed: {details_txt}."
+        )
+    return None
+
+
 # ─── Camera worker ────────────────────────────────────────────────────────────
 def _camera_worker():
     if not CV2_OK:
@@ -423,6 +507,7 @@ def _camera_worker():
     cap = None
     prev_gray = None
     last_buf_ts = 0.0
+    last_face_id_ts = 0.0
     vision_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paigen-cam-vlm")
     vision_future = None
     face_cascade = None
@@ -443,9 +528,11 @@ def _camera_worker():
                 cap = None
                 prev_gray = None
                 state.face_detected = False
+                state.recognized_person = ""
                 with frame_lock:
                     state.latest_frame_b64 = ""
                     state.latest_frame_ts = 0.0
+                    state.latest_frame_bgr = None
             time.sleep(0.2)
             continue
 
@@ -485,8 +572,9 @@ def _camera_worker():
                 ui_msg_q.put("👋 PaiGen senses you — waking up!")
         prev_gray = gray
 
-        # Zero-AI OpenCV Haar face check & smooth gaze tracking
+        # Zero-AI OpenCV Haar face check, local edge recognition & smooth gaze tracking
         face_detected = False
+        full_face_box = None
         if face_cascade is not None:
             try:
                 faces = face_cascade.detectMultiScale(gray, scaleFactor=1.18, minNeighbors=4, minSize=(22, 22))
@@ -497,12 +585,36 @@ def _camera_worker():
                     cy_norm = (fy + fh * 0.5) / 120.0
                     state.pupil_tx = max(-8.0, min(8.0, (cx_norm - 0.5) * 14.0))
                     state.pupil_ty = max(-6.0, min(6.0, (cy_norm - 0.5) * 10.0))
+                    fh_full, fw_full = frame.shape[:2]
+                    full_face_box = (
+                        int(fx * fw_full / 160.0),
+                        int(fy * fh_full / 120.0),
+                        max(12, int(fw * fw_full / 160.0)),
+                        max(12, int(fh * fh_full / 120.0)),
+                    )
             except Exception:
                 pass
         state.face_detected = face_detected
 
         now = time.time()
-        # Keep volatile in-RAM JPEG updated for instant voice/chat camera queries (zero disk writes)
+        # Local edge face recognition & subtle ambient habit learning every 1.5s (no cloud / no raw disk write)
+        if face_detected and (now - last_face_id_ts >= 1.5):
+            last_face_id_ts = now
+            try:
+                id_match = visual_companion.observe_frame(frame, face_box=full_face_box, now_ts=now)
+                if id_match.recognized:
+                    state.recognized_person = id_match.display_name
+                    state.bond_score = id_match.bond_score
+                    telemetry.user_name = id_match.display_name
+                    telemetry.trust_score = max(telemetry.trust_score, id_match.bond_score)
+                    if id_match.greeting_suggestion and state.emotion not in (Emotion.SLEEPING, Emotion.SPEAKING):
+                        _set_emotion(Emotion.HAPPY)
+                        ui_msg_q.put(f"✨ {id_match.greeting_suggestion}")
+                        speak(id_match.greeting_suggestion)
+            except Exception:
+                pass
+
+        # Keep volatile in-RAM JPEG & current crop source updated for voice/chat camera queries (zero disk writes)
         if now - last_buf_ts >= 0.45:
             ok2, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
             if ok2:
@@ -510,19 +622,25 @@ def _camera_worker():
                 with frame_lock:
                     state.latest_frame_b64 = b64_now
                     state.latest_frame_ts = now
+                    state.latest_frame_bgr = frame.copy()
                 last_buf_ts = now
 
         # Collect finished async VLM glance without stalling frame loop
         if vision_future is not None and vision_future.done():
             try:
-                desc, v_face, v_motion = vision_future.result()
-                if desc and not desc.startswith("[vision offline"):
-                    _apply_vision_description(desc, face_detected=v_face, motion=v_motion)
+                desc, details_dict, v_face, v_motion = vision_future.result()
+                if details_dict or (desc and not desc.startswith("[vision offline")):
+                    _apply_vision_description(
+                        desc,
+                        face_detected=v_face,
+                        motion=v_motion,
+                        structured_details=details_dict,
+                    )
             except Exception:
                 pass
             vision_future = None
 
-        # Periodic non-blocking VLM glance only when user/motion present
+        # Periodic non-blocking VLM glance with subtle human detail & habit extraction
         has_motion = motion > (MOTION_THRESH * 0.7) if had_prev else False
         is_active = face_detected or (now - state.last_interaction < 30.0) or has_motion
         if (
@@ -536,18 +654,25 @@ def _camera_worker():
             if b64_snap:
                 state.last_vision_time = now
                 _set_emotion(Emotion.CURIOUS)
+
+                def _run_structured_vision(img_b64: str, f_ok: bool, mot: float):
+                    details = visual_companion.analyze_details_with_vlm(
+                        img_b64,
+                        person_id=visual_companion.active_person_id,
+                    )
+                    if details:
+                        return details.get("scene_summary", ""), details, f_ok, mot
+                    raw_desc = _ollama_vision(
+                        img_b64,
+                        "1. What single emotion word best describes the person's facial expression "
+                        "(happy/smiling/sad/tired/focused/surprised/neutral/excited/angry)? "
+                        "2. One concise factual sentence noting small human details (glasses, posture, desk items, surroundings). "
+                        "Reply format: [EMOTION: word] description.",
+                    )
+                    return raw_desc, None, f_ok, mot
+
                 vision_future = vision_pool.submit(
-                    lambda img_b64, f_ok, mot: (
-                        _ollama_vision(
-                            img_b64,
-                            "1. What single emotion word best describes the person's facial expression "
-                            "(happy/smiling/sad/tired/focused/surprised/neutral/excited/angry)? "
-                            "2. One concise factual sentence of what is visible (posture, objects, surroundings). "
-                            "Reply format: [EMOTION: word] description.",
-                        ),
-                        f_ok,
-                        mot,
-                    ),
+                    _run_structured_vision,
                     b64_snap,
                     face_detected,
                     motion,
@@ -826,7 +951,14 @@ def _brain_worker():
         text = chat_q.get()
         _set_emotion(Emotion.THINKING)
 
-        # 1. Check for DesktopController actions with real-time UI status updates
+        # 1. Check face-memory commands & DesktopController actions with real-time UI updates
+        face_cmd_reply = _handle_camera_identity_command(text)
+        if face_cmd_reply:
+            _set_emotion(Emotion.HAPPY)
+            speak(face_cmd_reply)
+            chat_q.task_done()
+            continue
+
         controller_reply = DesktopController.execute_command(
             text, 
             status_callback=_on_desktop_action_status
@@ -853,7 +985,7 @@ def _brain_worker():
         camera_cues = (
             "camera", "webcam", "look at me", "how do i look", "my face", "holding",
             "in my hand", "behind me", "around me", "what do you see", "do i look",
-            "wearing", "kaisa lag", "dekh", "dikha", "room",
+            "wearing", "kaisa lag", "dekh", "dikha", "room", "notice", "habit",
         )
         if state.camera_enabled and any(w in low_t for w in camera_cues):
             with frame_lock:
@@ -861,13 +993,23 @@ def _brain_worker():
                 frame_age = time.time() - state.latest_frame_ts
             if frame_b64 and frame_age <= 8.0:
                 state.status_line = "Seeing through live camera..."
-                cam_obs = _ollama_vision(
+                details_now = visual_companion.analyze_details_with_vlm(
+                    frame_b64,
+                    person_id=visual_companion.active_person_id,
+                    question=text,
+                )
+                cam_obs = (details_now.get("scene_summary") if details_now else "") or _ollama_vision(
                     frame_b64,
                     f"1. One emotion word [happy/smiling/sad/tired/focused/surprised/neutral/excited/angry]. "
-                    f"2. Directly answer the user's question based ONLY on visible evidence: {text}",
+                    f"2. Directly answer the user's question noticing subtle human details based ONLY on visible evidence: {text}",
                 )
                 if cam_obs and not cam_obs.startswith("[vision offline"):
-                    _apply_vision_description(cam_obs, face_detected=state.face_detected, motion=state.motion_score)
+                    _apply_vision_description(
+                        cam_obs,
+                        face_detected=state.face_detected,
+                        motion=state.motion_score,
+                        structured_details=details_now or None,
+                    )
                     context_parts = [f"[LIVE CAMERA PERCEPTION]: {cam_obs}", _sync_telemetry_from_fusion()]
 
         # Inject live screen glimpse if relevant to question
