@@ -54,8 +54,8 @@ class TestGeminiFailover(unittest.TestCase):
         self.assertFalse(gemini_provider.OLLAMA_CIRCUIT.is_open())
 
     def test_offline_ollama_failover_to_gemini_and_circuit_breaker(self):
-        """When Ollama fails, trips circuit breaker and fails over seamlessly to Gemini."""
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaFakeKey123"}), patch(
+        """When PAIGEN_ALLOW_GEMINI=1 and Ollama fails, trips circuit breaker and fails over to Gemini."""
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaFakeKey123", "PAIGEN_ALLOW_GEMINI": "1", "PAIGEN_DISABLE_GEMINI": "0", "PAIGEN_MIND_MODE": "auto"}), patch(
             "urllib.request.urlopen",
             side_effect=urllib.error.URLError("connection refused"),
         ) as mock_ollama, patch.object(
@@ -73,8 +73,8 @@ class TestGeminiFailover(unittest.TestCase):
             self.assertEqual(mock_gem.call_count, 2)
 
     def test_offline_stream_failover_to_gemini(self):
-        """Streaming query_stream yields Gemini tokens cleanly when Ollama is offline."""
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaFakeKey123"}), patch(
+        """Streaming query_stream yields Gemini tokens cleanly when PAIGEN_ALLOW_GEMINI=1 and Ollama is offline."""
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaFakeKey123", "PAIGEN_ALLOW_GEMINI": "1", "PAIGEN_DISABLE_GEMINI": "0", "PAIGEN_MIND_MODE": "auto"}), patch(
             "urllib.request.urlopen",
             side_effect=urllib.error.URLError("down"),
         ), patch.object(
@@ -95,8 +95,9 @@ class TestGeminiFailover(unittest.TestCase):
         self.assertIn("[Local Model Offline]", ans)
 
     def test_desktop_vision_and_planning_failover_with_privacy_guard(self):
-        """DesktopController vision & planning fail over to Gemini offline while blocking private windows."""
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaFakeKey123"}), patch.object(
+        """DesktopController vision & planning fail over to Gemini offline (when allowed) while blocking private windows."""
+        env_allow = {"GEMINI_API_KEY": "AIzaFakeKey123", "PAIGEN_ALLOW_GEMINI": "1", "PAIGEN_DISABLE_GEMINI": "0", "PAIGEN_MIND_MODE": "auto"}
+        with patch.dict(os.environ, env_allow), patch.object(
             DesktopController, "capture_screen_base64", return_value="ZmFrZWpwZw=="
         ), patch(
             "urllib.request.urlopen",
@@ -108,7 +109,7 @@ class TestGeminiFailover(unittest.TestCase):
         self.assertIn("VS Code open", out)
         self.assertNotIn("AIzaSyDummySecretKey1234567890abcdefghi", out)
 
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaFakeKey123"}), patch(
+        with patch.dict(os.environ, env_allow), patch(
             "urllib.request.urlopen",
             side_effect=urllib.error.URLError("ollama down"),
         ), patch.object(
@@ -120,7 +121,7 @@ class TestGeminiFailover(unittest.TestCase):
         # SoM JSON fallback via Gemini when Ollama offline
         fake_img = Image.new("RGB", (1920, 1080), color=(20, 20, 20))
         cands = [{"id": 1, "name": "OK", "type": "Button", "rect": (100, 100, 180, 140), "center": (140, 120)}]
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaFakeKey123"}), patch(
+        with patch.dict(os.environ, env_allow), patch(
             "urllib.request.urlopen",
             side_effect=urllib.error.URLError("ollama down"),
         ), patch.object(
@@ -153,24 +154,31 @@ class TestGeminiFailover(unittest.TestCase):
         self.assertIn("My name is Arjun", body["input"])
 
     def test_local_ollama_only_mode_blocks_gemini_api(self):
-        """When PAIGEN_MIND_MODE=ollama / PAIGEN_DISABLE_GEMINI=1, Gemini API is never called."""
+        """Default personal-assistant mode stays strictly on Ollama and never invokes Gemini API."""
         with patch.dict(
             os.environ,
             {
                 "GEMINI_API_KEY": "AIzaFakeKey123",
-                "PAIGEN_MIND_MODE": "ollama",
-                "PAIGEN_DISABLE_GEMINI": "1",
+                "PAIGEN_MIND_MODE": "",
+                "PAIGEN_DISABLE_GEMINI": "",
+                "PAIGEN_ALLOW_GEMINI": "",
                 "PAIGEN_FRONTIER_ESCALATION": "1",
             },
         ), patch(
             "urllib.request.urlopen",
             side_effect=urllib.error.URLError("ollama down"),
-        ), patch.object(gemini_provider, "generate_text") as mock_gem:
+        ) as mock_url:
             self.assertTrue(gemini_provider.is_local_only_mode())
             self.assertFalse(gemini_provider.is_configured())
+            self.assertEqual(gemini_provider.generate_text("hello"), "")
+            self.assertIsNone(gemini_provider.generate_json("hello", {"type": "object"}))
             ans = self.brain.query("design complex distributed database", TelemetryContext(session_id="s_local"))
-        mock_gem.assert_not_called()
         self.assertIn("[Local Model Offline]", ans)
+        # Only localhost Ollama URL was ever attempted, zero external Gemini API URLs
+        for call in mock_url.call_args_list:
+            req = call.args[0]
+            url_str = getattr(req, "full_url", str(req))
+            self.assertNotIn("generativelanguage.googleapis.com", url_str)
 
 
 if __name__ == "__main__":

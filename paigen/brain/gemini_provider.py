@@ -92,10 +92,19 @@ def get_gemini_api_key() -> str:
 
 
 def is_local_only_mode() -> bool:
-    """Returns True when PaiGen is explicitly locked to its local Ollama mind (no Gemini API)."""
-    disable = os.getenv("PAIGEN_DISABLE_GEMINI", "0").strip().lower()
-    mode = os.getenv("PAIGEN_MIND_MODE", "").strip().lower()
-    return disable in ("1", "true", "yes") or mode in ("ollama", "ollama_only", "local", "local_only")
+    """
+    Returns True when PaiGen is locked to its local Ollama mind (no Gemini API).
+    Local personal-assistant execution defaults to Ollama-only unless cloud failover
+    is explicitly opted into via `PAIGEN_ALLOW_GEMINI=1` or `PAIGEN_MIND_MODE=auto|gemini`.
+    """
+    disable = os.getenv("PAIGEN_DISABLE_GEMINI", "").strip().lower()
+    if disable in ("1", "true", "yes"):
+        return True
+    mode = os.getenv("PAIGEN_MIND_MODE", "ollama").strip().lower()
+    allow = os.getenv("PAIGEN_ALLOW_GEMINI", "0").strip().lower()
+    if allow in ("1", "true", "yes") or mode in ("auto", "gemini", "cloud", "failover"):
+        return False
+    return True
 
 
 def is_configured() -> bool:
@@ -197,6 +206,8 @@ def generate_text(
     timeout: float = 25.0,
 ) -> str:
     """Generates text via Gemini Interactions API using google-genai SDK or REST fallback."""
+    if is_local_only_mode():
+        return ""
     api_key = get_gemini_api_key()
     if not api_key:
         return ""
@@ -259,6 +270,8 @@ def stream_text(
     timeout: float = 25.0,
 ) -> Generator[str, None, None]:
     """Streams text deltas from Gemini Interactions API when SDK is available, else yields full reply."""
+    if is_local_only_mode():
+        return
     api_key = get_gemini_api_key()
     if not api_key:
         return
@@ -323,6 +336,8 @@ def generate_vision(
     timeout: float = 25.0,
 ) -> str:
     """Runs multimodal text+image inference via Gemini Interactions API."""
+    if is_local_only_mode():
+        return ""
     api_key = get_gemini_api_key()
     if not api_key or not b64_jpeg:
         return ""
@@ -386,6 +401,8 @@ def generate_json(
     timeout: float = 25.0,
 ) -> Optional[Dict[str, Any]]:
     """Generates strict JSON conforming to `schema` using Gemini Interactions response_format."""
+    if is_local_only_mode():
+        return None
     if b64_jpeg:
         raw = generate_vision(
             prompt=prompt,

@@ -435,11 +435,11 @@ class AdaptiveScreenCapturer:
         self._target_bytes = target_kb * 1024
 
     def _get_dx(self):
+        if platform.system() != "Windows" or os.getenv("PAIGEN_DISABLE_DXGI") == "1":
+            return None
         if self._dx_init_attempted:
             return self._dx
         self._dx_init_attempted = True
-        if platform.system() != "Windows" or os.getenv("PAIGEN_DISABLE_DXGI") == "1":
-            return None
         try:
             import importlib.util
             if not importlib.util.find_spec("dxcam"):
