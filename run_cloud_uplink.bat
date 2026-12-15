@@ -8,5 +8,7 @@ echo ====================================================================
 echo.
 
 cd /d "%~dp0"
+if not defined PAIGEN_MIND_MODE set "PAIGEN_MIND_MODE=ollama"
+if not defined PAIGEN_DISABLE_GEMINI set "PAIGEN_DISABLE_GEMINI=1"
 python -m paigen.server.cloud_uplink
 pause

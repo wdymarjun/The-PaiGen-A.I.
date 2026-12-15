@@ -7,6 +7,8 @@ echo ========================================================
 echo.
 
 cd /d "%~dp0"
+if not defined PAIGEN_MIND_MODE set "PAIGEN_MIND_MODE=ollama"
+if not defined PAIGEN_DISABLE_GEMINI set "PAIGEN_DISABLE_GEMINI=1"
 
 where python >nul 2>nul
 if %errorlevel% neq 0 (

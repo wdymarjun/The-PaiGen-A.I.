@@ -1,6 +1,8 @@
 @echo off
 title PaiGen AI — Living Neon Companion
 cd /d "%~dp0"
+if not defined PAIGEN_MIND_MODE set "PAIGEN_MIND_MODE=ollama"
+if not defined PAIGEN_DISABLE_GEMINI set "PAIGEN_DISABLE_GEMINI=1"
 
 echo ========================================================
 echo               PaiGen AI Living Desktop Companion

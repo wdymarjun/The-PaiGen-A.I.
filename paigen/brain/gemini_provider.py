@@ -91,7 +91,16 @@ def get_gemini_api_key() -> str:
     return ""
 
 
+def is_local_only_mode() -> bool:
+    """Returns True when PaiGen is explicitly locked to its local Ollama mind (no Gemini API)."""
+    disable = os.getenv("PAIGEN_DISABLE_GEMINI", "0").strip().lower()
+    mode = os.getenv("PAIGEN_MIND_MODE", "").strip().lower()
+    return disable in ("1", "true", "yes") or mode in ("ollama", "ollama_only", "local", "local_only")
+
+
 def is_configured() -> bool:
+    if is_local_only_mode():
+        return False
     return bool(get_gemini_api_key())
 
 

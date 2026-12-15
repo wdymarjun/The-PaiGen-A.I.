@@ -126,7 +126,14 @@ class CloudUplinkWorker:
         ollama_url = os.getenv("PAIGEN_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
         try:
             with urllib.request.urlopen(f"{ollama_url}/api/tags", timeout=1.0) as resp:
-                return resp.status == 200
+                ok = resp.status == 200
+            if ok:
+                try:
+                    from paigen.brain.gemini_provider import OLLAMA_CIRCUIT
+                    OLLAMA_CIRCUIT.reset()
+                except Exception:
+                    pass
+            return ok
         except Exception:
             return False
 

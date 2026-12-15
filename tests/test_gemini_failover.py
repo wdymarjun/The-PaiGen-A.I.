@@ -152,6 +152,26 @@ class TestGeminiFailover(unittest.TestCase):
         self.assertEqual(body["model"], "gemini-4-hydrogen")
         self.assertIn("My name is Arjun", body["input"])
 
+    def test_local_ollama_only_mode_blocks_gemini_api(self):
+        """When PAIGEN_MIND_MODE=ollama / PAIGEN_DISABLE_GEMINI=1, Gemini API is never called."""
+        with patch.dict(
+            os.environ,
+            {
+                "GEMINI_API_KEY": "AIzaFakeKey123",
+                "PAIGEN_MIND_MODE": "ollama",
+                "PAIGEN_DISABLE_GEMINI": "1",
+                "PAIGEN_FRONTIER_ESCALATION": "1",
+            },
+        ), patch(
+            "urllib.request.urlopen",
+            side_effect=urllib.error.URLError("ollama down"),
+        ), patch.object(gemini_provider, "generate_text") as mock_gem:
+            self.assertTrue(gemini_provider.is_local_only_mode())
+            self.assertFalse(gemini_provider.is_configured())
+            ans = self.brain.query("design complex distributed database", TelemetryContext(session_id="s_local"))
+        mock_gem.assert_not_called()
+        self.assertIn("[Local Model Offline]", ans)
+
 
 if __name__ == "__main__":
     unittest.main()

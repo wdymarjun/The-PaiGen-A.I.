@@ -482,7 +482,8 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
         Verified frontier answers are harvested into ChatML for local LoRA absorption.
         """
         import os
-        if os.getenv("PAIGEN_FRONTIER_ESCALATION", "0") != "1":
+        from paigen.brain import gemini_provider
+        if os.getenv("PAIGEN_FRONTIER_ESCALATION", "0") != "1" or gemini_provider.is_local_only_mode():
             return ""
         api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or os.getenv("OPENAI_API_KEY")
         if not api_key:
