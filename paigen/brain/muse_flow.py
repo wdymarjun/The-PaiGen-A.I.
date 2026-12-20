@@ -58,6 +58,7 @@ class MuseMode(str, Enum):
     FAST = "FAST"
     AGENTIC = "AGENTIC"
     CONTEMPLATING = "CONTEMPLATING"
+    EXECUTIVE = "EXECUTIVE"
 
 
 @dataclass
@@ -90,6 +91,8 @@ class MuseSentinel:
         "send_message", "whatsapp_send", "delete_file", "write_file",
         "git_push", "git_commit", "deploy", "purchase", "payment",
         "shell_exec", "system_modify", "close_window", "modify_settings",
+        "post_linkedin", "post_x", "publish_social", "send_email",
+        "tweet", "dm_send", "instagram_post",
     })
 
     @classmethod
@@ -149,7 +152,7 @@ class MuseSentinel:
                     injection_detected=True,
                 )
 
-        if act in cls._APPROVAL_ACTION_WORDS or act.startswith(("delete_", "send_", "deploy_", "pay_")):
+        if act in cls._APPROVAL_ACTION_WORDS or act.startswith(("delete_", "send_", "deploy_", "pay_", "post_", "publish_")):
             return SentinelVerdict(
                 allowed=True,
                 risk_tier=RiskTier.HIGH_RISK_APPROVAL,
@@ -395,6 +398,17 @@ class MuseFlowEngine:
             "plan:", "agent:", "calculate", "compute", "step by step",
             "multi-step", "research", "verify ", "check ", "build a plan",
         )
+        executive_cues = (
+            "draft linkedin", "draft a linkedin", "write a linkedin", "linkedin:",
+            "draft x ", "draft an x ", "draft tweet", "write a tweet", "write an x ", "x:", "tweet:",
+            "draft email", "compose email", "email:", "draft whatsapp", "whatsapp:", "draft instagram",
+            "add task", "add high priority task", "remind me to", "todo:",
+            "daily briefing", "morning brief", "evening wrap", "what's on my plate",
+            "pending draft", "pending approval", "approval queue", "approve draft", "reject draft",
+            "my tasks", "show tasks", "my schedule", "my agenda", "complete task", "done task",
+        )
+        if any(c in low for c in executive_cues):
+            return MuseMode.EXECUTIVE
         if any(c in low for c in contemplating_cues) or len(low.split()) >= 36:
             return MuseMode.CONTEMPLATING
         if any(c in low for c in agentic_cues):
@@ -403,7 +417,9 @@ class MuseFlowEngine:
 
     @staticmethod
     def _extract_math_expression(text: str) -> Optional[str]:
-        m = re.search(r"((?:\d+(?:\.\d+)?|\b(?:sqrt|log2?|ceil|floor|abs|round)\s*\([^)]+\))\s*(?:[\+\-\*/\^]\s*|\*\*\s*)(?:\d+(?:\.\d+)?|\([^)]+\)|(?:sqrt|log2?|ceil|floor|abs|round)\s*\([^)]+\))+)", text or "")
+        atom = r"(?:\d+(?:\.\d+)?|\b(?:sqrt|log2?|ceil|floor|abs|round)\s*\([^()]+\)|\([^()]+\))"
+        pattern = rf"({atom}(?:\s*(?:[\+\-\*/\^]|\*\*)\s*{atom})+)"
+        m = re.search(pattern, text or "")
         if not m:
             return None
         return m.group(1).replace("^", "**").strip()
@@ -538,6 +554,7 @@ class MuseFlowEngine:
         forced_mode: Optional[MuseMode] = None,
         channel: str = "ARJUN",
         tool_registry: Optional[Dict[str, Callable[[str], Dict[str, Any]]]] = None,
+        owner_hub: Optional[Any] = None,
     ) -> MuseRunResult:
         """Runs the full local Muse-inspired pipeline on a turn."""
         t0 = time.perf_counter()
@@ -553,10 +570,26 @@ class MuseFlowEngine:
                 elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
             )
 
-        # 2. Context Compaction (Preserve early constraints inside bounded local KV cache)
+        # 2. Personal Executive Hub (Tasks, Schedule, Social Drafts & Approvals — never on CALL)
+        if owner_hub is not None and (channel or "ARJUN").upper() != "CALL" and forced_mode in (None, MuseMode.EXECUTIVE):
+            hub_res = owner_hub.handle_natural_command(
+                user_input,
+                llm_caller=lambda msgs, o: self._call_local_llm(msgs, o, timeout=40.0),
+                channel=channel,
+            )
+            if hub_res is not None:
+                return MuseRunResult(
+                    mode=MuseMode.EXECUTIVE,
+                    answer=hub_res["reply"],
+                    plan=["Parse personal/work/social executive intent.", "Execute local SQLite Life-OS update or stage outbound draft for approval."],
+                    trace=[{"step": 1, "tool": hub_res["action"], "ok": True, "observation": f"len={len(hub_res['reply'])}"}],
+                    elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                )
+
+        # 3. Context Compaction (Preserve early constraints inside bounded local KV cache)
         compacted_msgs, summary_block = ContextCompactor.compact_messages(messages)
 
-        # 3. Mode Routing
+        # 4. Mode Routing
         mode = forced_mode or self.route_mode(user_input)
         plan: List[str] = []
         trace: List[Dict[str, Any]] = []

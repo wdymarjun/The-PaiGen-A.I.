@@ -625,6 +625,13 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
             recalled = self._recall_learned_context(user_input)
             if recalled:
                 messages.append({"role": "system", "content": f"[AUTONOMOUSLY LEARNED CONTEXT]\n{recalled}"})
+            try:
+                from paigen.brain.owner_hub import OwnerHub
+                owner_ctx = OwnerHub.get_instance().get_context_snapshot()
+                if owner_ctx:
+                    messages.append({"role": "system", "content": owner_ctx})
+            except Exception:
+                pass
         messages.append({"role": "system", "content": state_block})
         messages.append({"role": "user", "content": user_payload})
         try:
@@ -639,10 +646,11 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
         user_input: str,
         ctx: Optional[TelemetryContext] = None,
         forced_mode: Optional[str] = None,
+        owner_hub: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
         Executes PaiGen's full Meta Muse-inspired local LLM flow:
-        MuseSentinel gatekeeper -> ContextCompactor -> FAST/AGENTIC/CONTEMPLATING orchestration.
+        MuseSentinel gatekeeper -> OwnerHub Life-OS -> ContextCompactor -> FAST/AGENTIC/CONTEMPLATING/EXECUTIVE orchestration.
         """
         from paigen.brain.muse_flow import MuseFlowEngine, MuseMode
 
@@ -654,8 +662,16 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
         options = self._select_inference_options(user_input, ctx)
         mode_enum = MuseMode(forced_mode.upper()) if forced_mode else None
 
+        hub = owner_hub
+        if hub is None and channel != "CALL":
+            try:
+                from paigen.brain.owner_hub import OwnerHub
+                hub = OwnerHub.get_instance()
+            except Exception:
+                hub = None
+
         engine = MuseFlowEngine(model_name=self.model_name, ollama_base_url=self.ollama_base_url)
-        res = engine.execute(core, messages, options=options, forced_mode=mode_enum, channel=channel)
+        res = engine.execute(core, messages, options=options, forced_mode=mode_enum, channel=channel, owner_hub=hub)
         final_reply = res.answer
         if not res.sentinel_blocked and final_reply:
             final_reply = self._enforce_call_channel_contract(user_input, final_reply)

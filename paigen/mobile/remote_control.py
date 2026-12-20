@@ -956,6 +956,27 @@ class RemotePCController:
                     "details": m_res,
                 }
 
+            # Personal Life-OS / Social Media Executive Hub (LinkedIn, X, Email, Tasks, Schedule, Briefings)
+            try:
+                from paigen.brain.owner_hub import OwnerHub
+                from paigen.brain.muse_flow import MuseFlowEngine
+                _hub = OwnerHub.get_instance()
+                _eng = MuseFlowEngine(model_name=self.brain.model_name, ollama_base_url=self.brain.ollama_base_url)
+                hub_res = _hub.handle_natural_command(
+                    q_clean,
+                    llm_caller=lambda msgs, opts: _eng._call_local_llm(msgs, opts, timeout=40.0),
+                    channel="ARJUN",
+                )
+                if hub_res is not None:
+                    return {
+                        "status": "success",
+                        "reply": hub_res["reply"],
+                        "action": hub_res["action"],
+                        "details": hub_res.get("data"),
+                    }
+            except Exception as exc:
+                logger.debug("OwnerHub dispatch skipped: %s", exc)
+
             async_op_m = re.match(r"^(?:async|background)\s+operator\s*:\s*(.+)$", q_clean, re.IGNORECASE)
             if async_op_m:
                 op_goal = async_op_m.group(1).strip()

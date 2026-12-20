@@ -1338,6 +1338,143 @@ async def handle_security_snapshot_file(request: web.Request) -> web.Response:
     return web.Response(body=data, content_type="image/jpeg")
 
 
+# ─── OwnerHub Life-OS & Social Approval Handlers ─────────────────────────────
+
+async def handle_owner_briefing(request: web.Request) -> web.Response:
+    from paigen.brain.owner_hub import OwnerHub
+    period = request.query.get("period", "daily")
+    return web.json_response({"status": "success", **OwnerHub.get_instance().generate_briefing(period=period)})
+
+
+async def handle_owner_tasks(request: web.Request) -> web.Response:
+    from paigen.brain.owner_hub import OwnerHub
+    hub = OwnerHub.get_instance()
+    if request.method == "POST":
+        body = await request.json()
+        try:
+            task = hub.add_task(
+                title=str(body.get("title", "")),
+                category=str(body.get("category", "work")),
+                priority=str(body.get("priority", "normal")),
+                due_at=str(body.get("due_at", "")),
+                notes=str(body.get("notes", "")),
+            )
+        except ValueError as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=400)
+        await broadcast_ws_event("OWNER_TASK_UPDATED", task)
+        return web.json_response({"status": "success", "task": task}, status=201)
+    status = request.query.get("status", "open")
+    category = request.query.get("category")
+    return web.json_response({"status": "success", "tasks": hub.list_tasks(status=status, category=category)})
+
+
+async def handle_owner_task_done(request: web.Request) -> web.Response:
+    from paigen.brain.owner_hub import OwnerHub
+    try:
+        tid = int(request.match_info["task_id"])
+        task = OwnerHub.get_instance().update_task_status(tid, "done")
+    except (ValueError, KeyError) as exc:
+        return web.json_response({"status": "error", "message": str(exc)}, status=404)
+    await broadcast_ws_event("OWNER_TASK_UPDATED", task)
+    return web.json_response({"status": "success", "task": task})
+
+
+async def handle_owner_schedule(request: web.Request) -> web.Response:
+    from paigen.brain.owner_hub import OwnerHub
+    hub = OwnerHub.get_instance()
+    if request.method == "POST":
+        body = await request.json()
+        try:
+            item = hub.add_schedule_item(
+                title=str(body.get("title", "")),
+                start_at=str(body.get("start_at", "")),
+                end_at=str(body.get("end_at", "")),
+                location=str(body.get("location", "")),
+                category=str(body.get("category", "work")),
+            )
+        except ValueError as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=400)
+        return web.json_response({"status": "success", "item": item}, status=201)
+    return web.json_response({"status": "success", "schedule": hub.list_schedule(status=request.query.get("status", "upcoming"))})
+
+
+async def handle_owner_drafts(request: web.Request) -> web.Response:
+    from paigen.brain.owner_hub import OwnerHub
+    from paigen.brain.muse_flow import MuseFlowEngine
+    hub = OwnerHub.get_instance()
+    if request.method == "POST":
+        body = await request.json()
+        platform = str(body.get("platform", "linkedin"))
+        topic = str(body.get("topic", ""))
+        raw_body = str(body.get("body", "")).strip()
+        try:
+            if raw_body:
+                draft = hub.stage_draft(
+                    platform=platform,
+                    body=raw_body,
+                    topic=topic,
+                    recipient=str(body.get("recipient", "")),
+                    subject=str(body.get("subject", "")),
+                )
+            else:
+                eng = MuseFlowEngine(model_name=controller.brain.model_name, ollama_base_url=controller.brain.ollama_base_url)
+                loop = asyncio.get_event_loop()
+                draft = await loop.run_in_executor(
+                    None,
+                    lambda: hub.draft_social_post(
+                        platform=platform,
+                        topic=topic,
+                        llm_caller=lambda msgs, opts: eng._call_local_llm(msgs, opts, timeout=40.0),
+                        recipient=str(body.get("recipient", "")),
+                        subject=str(body.get("subject", "")),
+                    ),
+                )
+        except ValueError as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=400)
+        await broadcast_ws_event("OWNER_DRAFT_UPDATED", draft)
+        return web.json_response({"status": "success", "draft": draft}, status=201)
+    return web.json_response(
+        {
+            "status": "success",
+            "drafts": hub.list_drafts(
+                status=request.query.get("status"),
+                platform=request.query.get("platform"),
+            ),
+        }
+    )
+
+
+async def handle_owner_draft_decision(request: web.Request) -> web.Response:
+    from paigen.brain.owner_hub import OwnerHub
+    try:
+        did = int(request.match_info["draft_id"])
+        body = await request.json()
+        draft = OwnerHub.get_instance().decide_draft(
+            draft_id=did,
+            decision=str(body.get("decision", "")),
+            note=str(body.get("note", "")),
+        )
+    except KeyError as exc:
+        return web.json_response({"status": "error", "message": str(exc)}, status=404)
+    except ValueError as exc:
+        return web.json_response({"status": "error", "message": str(exc)}, status=400)
+    await broadcast_ws_event("OWNER_DRAFT_UPDATED", draft)
+    return web.json_response({"status": "success", "draft": draft})
+
+
+async def handle_owner_preferences(request: web.Request) -> web.Response:
+    from paigen.brain.owner_hub import OwnerHub
+    hub = OwnerHub.get_instance()
+    if request.method == "POST":
+        body = await request.json()
+        try:
+            prefs = hub.set_preference(str(body.get("key", "")), str(body.get("value", "")))
+        except ValueError as exc:
+            return web.json_response({"status": "error", "message": str(exc)}, status=400)
+        return web.json_response({"status": "success", "preferences": prefs})
+    return web.json_response({"status": "success", "preferences": hub.get_preferences()})
+
+
 def create_gateway_app() -> web.Application:
     app = web.Application(client_max_size=32 * 1024 * 1024, middlewares=[cors_middleware])
     app.router.add_get("/", handle_root)
@@ -1355,6 +1492,18 @@ def create_gateway_app() -> web.Application:
     app.router.add_get("/api/projects", handle_projects)
     app.router.add_post("/api/projects", handle_projects)
     app.router.add_get("/api/jobs/{job_id}", handle_job_status)
+    # OwnerHub Life-OS & Social Approval Routes
+    app.router.add_get("/api/owner/briefing", handle_owner_briefing)
+    app.router.add_get("/api/owner/tasks", handle_owner_tasks)
+    app.router.add_post("/api/owner/tasks", handle_owner_tasks)
+    app.router.add_post("/api/owner/tasks/{task_id}/done", handle_owner_task_done)
+    app.router.add_get("/api/owner/schedule", handle_owner_schedule)
+    app.router.add_post("/api/owner/schedule", handle_owner_schedule)
+    app.router.add_get("/api/owner/drafts", handle_owner_drafts)
+    app.router.add_post("/api/owner/drafts", handle_owner_drafts)
+    app.router.add_post("/api/owner/drafts/{draft_id}/decision", handle_owner_draft_decision)
+    app.router.add_get("/api/owner/preferences", handle_owner_preferences)
+    app.router.add_post("/api/owner/preferences", handle_owner_preferences)
     app.router.add_get("/api/sentinel/status", handle_sentinel_status)
     app.router.add_post("/api/sentinel/control", handle_sentinel_control)
     app.router.add_get("/api/sentinel/frame", handle_sentinel_frame)
