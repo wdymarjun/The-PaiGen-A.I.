@@ -12,9 +12,10 @@ Features:
 
 import json
 import logging
+import os
 import time
 from datetime import datetime
-from typing import AsyncGenerator, Dict, Generator, List, Optional, Tuple, Union
+from typing import Any, AsyncGenerator, Dict, Generator, List, Optional, Tuple, Union
 import urllib.request
 import urllib.error
 from pydantic import BaseModel, Field
@@ -626,7 +627,55 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
                 messages.append({"role": "system", "content": f"[AUTONOMOUSLY LEARNED CONTEXT]\n{recalled}"})
         messages.append({"role": "system", "content": state_block})
         messages.append({"role": "user", "content": user_payload})
+        try:
+            from paigen.brain.muse_flow import ContextCompactor
+            messages, _ = ContextCompactor.compact_messages(messages, keep_recent=4, max_chars=4800)
+        except Exception:
+            pass
         return messages
+
+    def query_muse(
+        self,
+        user_input: str,
+        ctx: Optional[TelemetryContext] = None,
+        forced_mode: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Executes PaiGen's full Meta Muse-inspired local LLM flow:
+        MuseSentinel gatekeeper -> ContextCompactor -> FAST/AGENTIC/CONTEMPLATING orchestration.
+        """
+        from paigen.brain.muse_flow import MuseFlowEngine, MuseMode
+
+        if ctx is None:
+            ctx = TelemetryContext()
+        role, core = self._extract_core_utterance(user_input)
+        channel = "CALL" if role == "caller" else "ARJUN"
+        messages = self._prepare_messages(user_input, ctx)
+        options = self._select_inference_options(user_input, ctx)
+        mode_enum = MuseMode(forced_mode.upper()) if forced_mode else None
+
+        engine = MuseFlowEngine(model_name=self.model_name, ollama_base_url=self.ollama_base_url)
+        res = engine.execute(core, messages, options=options, forced_mode=mode_enum, channel=channel)
+        final_reply = res.answer
+        if not res.sentinel_blocked and final_reply:
+            final_reply = self._enforce_call_channel_contract(user_input, final_reply)
+            final_reply = self._guard_arjun_script_consistency(user_input, final_reply)
+        self.db.add_message(
+            ctx.session_id,
+            "assistant",
+            final_reply,
+            metadata={"muse_mode": res.mode.value, "sentinel_blocked": res.sentinel_blocked},
+        )
+        return {
+            "reply": final_reply,
+            "mode": res.mode.value,
+            "plan": res.plan,
+            "trace": res.trace,
+            "subagent_notes": res.subagent_notes,
+            "compacted": bool(res.compacted_memory),
+            "sentinel_blocked": res.sentinel_blocked,
+            "elapsed_ms": res.elapsed_ms,
+        }
 
     def query(
         self,
@@ -636,6 +685,23 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
         """Synchronous query with complete user/assistant turn pairs."""
         if ctx is None:
             ctx = TelemetryContext()
+
+        # MuseSentinel early gatekeeper for direct prompt-injection attempts on non-call channels
+        if not (user_input or "").lstrip().startswith("[CHANNEL: CALL]"):
+            s_verdict = None
+            try:
+                from paigen.brain.muse_flow import MuseSentinel
+                s_verdict = MuseSentinel.inspect_prompt(user_input, channel="ARJUN")
+            except Exception:
+                s_verdict = None
+            if s_verdict is not None and not s_verdict.allowed:
+                blocked_msg = f"[MuseSentinel Blocked] {s_verdict.reason}"
+                try:
+                    self.db.get_or_create_session(ctx.session_id)
+                    self.db.add_message(ctx.session_id, "assistant", blocked_msg, metadata={"sentinel_blocked": True})
+                except Exception:
+                    pass
+                return blocked_msg
 
         messages = self._prepare_messages(user_input, ctx)
 
@@ -699,7 +765,22 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
                 result = json.loads(resp.read().decode("utf-8"))
                 assistant_message = result.get("message", {}).get("content", "")
                 if is_complex and assistant_message:
-                    assistant_message = self._refine_complex_answer(user_input, assistant_message, options)
+                    if os.getenv("PAIGEN_MUSE_FLOW", "1") == "1":
+                        try:
+                            from paigen.brain.muse_flow import MuseFlowEngine, MuseMode
+                            m_engine = MuseFlowEngine(model_name=self.model_name, ollama_base_url=self.ollama_base_url)
+                            if m_engine.route_mode(user_input) == MuseMode.CONTEMPLATING:
+                                m_res = m_engine.execute(user_input, messages, options=options, forced_mode=MuseMode.CONTEMPLATING)
+                                if m_res.answer:
+                                    assistant_message = m_res.answer
+                                else:
+                                    assistant_message = self._refine_complex_answer(user_input, assistant_message, options)
+                            else:
+                                assistant_message = self._refine_complex_answer(user_input, assistant_message, options)
+                        except Exception:
+                            assistant_message = self._refine_complex_answer(user_input, assistant_message, options)
+                    else:
+                        assistant_message = self._refine_complex_answer(user_input, assistant_message, options)
                 assistant_message = self._enforce_call_channel_contract(user_input, assistant_message)
                 assistant_message = self._guard_arjun_script_consistency(user_input, assistant_message)
                 self.db.add_message(ctx.session_id, "assistant", assistant_message)
@@ -724,6 +805,24 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
         """True line-by-line token streaming generator with complete turn pairs."""
         if ctx is None:
             ctx = TelemetryContext()
+
+        # MuseSentinel early gatekeeper for direct prompt-injection attempts on non-call channels
+        if not (user_input or "").lstrip().startswith("[CHANNEL: CALL]"):
+            s_verdict = None
+            try:
+                from paigen.brain.muse_flow import MuseSentinel
+                s_verdict = MuseSentinel.inspect_prompt(user_input, channel="ARJUN")
+            except Exception:
+                s_verdict = None
+            if s_verdict is not None and not s_verdict.allowed:
+                blocked_msg = f"[MuseSentinel Blocked] {s_verdict.reason}"
+                try:
+                    self.db.get_or_create_session(ctx.session_id)
+                    self.db.add_message(ctx.session_id, "assistant", blocked_msg, metadata={"sentinel_blocked": True})
+                except Exception:
+                    pass
+                yield blocked_msg
+                return
 
         messages = self._prepare_messages(user_input, ctx)
 

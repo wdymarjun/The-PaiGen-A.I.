@@ -944,6 +944,18 @@ class RemotePCController:
                 except Exception as exc:
                     return {"status": "error", "reply": f"Face enrollment paused: {exc}", "action": "enroll_face"}
 
+            muse_m = re.match(r"^(?:muse|contemplate|deep\s+think)\s*:\s*(.+)$", q_clean, re.IGNORECASE)
+            if muse_m:
+                goal = muse_m.group(1).strip()
+                forced = "CONTEMPLATING" if low.startswith(("contemplate:", "deep think:")) else None
+                m_res = self.brain.query_muse(goal, ctx=self.telemetry, forced_mode=forced)
+                return {
+                    "status": "success",
+                    "reply": m_res["reply"],
+                    "action": f"muse_{m_res['mode'].lower()}",
+                    "details": m_res,
+                }
+
             async_op_m = re.match(r"^(?:async|background)\s+operator\s*:\s*(.+)$", q_clean, re.IGNORECASE)
             if async_op_m:
                 op_goal = async_op_m.group(1).strip()
