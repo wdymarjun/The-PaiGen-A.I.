@@ -9,6 +9,8 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Color;
+import android.graphics.Insets;
 import android.hardware.camera2.CameraManager;
 import android.media.AudioManager;
 import android.net.Uri;
@@ -24,11 +26,14 @@ import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.telecom.TelecomManager;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -306,7 +311,42 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        setContentView(webView);
+        webView.setBackgroundColor(Color.BLACK);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+        root.addView(webView, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top = 0, bottom = 0, left = 0, right = 0;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                top = bars.top;
+                bottom = bars.bottom;
+                left = bars.left;
+                right = bars.right;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+                left = insets.getSystemWindowInsetLeft();
+                right = insets.getSystemWindowInsetRight();
+            }
+            v.setPadding(left, top, right, bottom);
+            return insets;
+        });
+        setContentView(root);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController ctrl = getWindow().getInsetsController();
+                if (ctrl != null) {
+                    ctrl.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                }
+            }
+            getWindow().setStatusBarColor(Color.BLACK);
+            getWindow().setNavigationBarColor(Color.BLACK);
+        } catch (Exception ignored) {
+        }
         loadBestBundleUrl();
     }
 
@@ -329,11 +369,15 @@ public class MainActivity extends Activity {
 
     private void loadBestBundleUrl() {
         SharedPreferences prefs = getSharedPreferences("paigen_prefs", MODE_PRIVATE);
+        long installedVer = getInstalledVersionCode();
         long otaVer = prefs.getLong("ota_version_code", 0);
         File otaFile = new File(getFilesDir(), "ota/index.html");
-        if (otaFile.exists() && otaFile.length() > 1024 && otaVer >= getInstalledVersionCode()) {
+        if (otaFile.exists() && otaFile.length() > 1024 && otaVer > installedVer) {
             webView.loadUrl("file://" + otaFile.getAbsolutePath());
         } else {
+            if (otaFile.exists() && otaVer <= installedVer) {
+                otaFile.delete();
+            }
             webView.loadUrl("file:///android_asset/index.html");
         }
     }
@@ -416,8 +460,8 @@ public class MainActivity extends Activity {
                         .apply();
                 }
 
-                // 1. Silent Instagram/Roblox-style OTA UI/JS bundle hot-patch (zero taps!)
-                if (!serverBundleHash.isEmpty() && !serverBundleHash.equalsIgnoreCase(currentHash)) {
+                // 1. Silent Instagram/Roblox-style OTA UI/JS bundle hot-patch (never downgrade newer APK!)
+                if (serverVerCode > installedVer && !serverBundleHash.isEmpty() && !serverBundleHash.equalsIgnoreCase(currentHash)) {
                     notifyUpdateUi("downloading", "Downloading live OTA update...");
                     byte[] bundleBytes = httpGetBytes(baseUrl + "/api/app/bundle", token, 15000);
                     String actualHash = sha256Hex(bundleBytes);
@@ -632,7 +676,12 @@ public class MainActivity extends Activity {
                 speechRecognizer.setRecognitionListener(new RecognitionListener() {
                     @Override public void onReadyForSpeech(Bundle params) {}
                     @Override public void onBeginningOfSpeech() {}
-                    @Override public void onRmsChanged(float rmsdB) {}
+                    @Override public void onRmsChanged(float rmsdB) {
+                        if (webView != null) {
+                            float level = Math.max(0f, Math.min(1f, (rmsdB + 2f) / 12f));
+                            webView.evaluateJavascript("window.onNativeMicLevel && window.onNativeMicLevel(" + level + ");", null);
+                        }
+                    }
                     @Override public void onBufferReceived(byte[] buffer) {}
                     @Override public void onEndOfSpeech() {}
                     @Override
@@ -646,16 +695,34 @@ public class MainActivity extends Activity {
                         String safe = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ");
                         webView.evaluateJavascript("window.onNativeSpeechResult && window.onNativeSpeechResult('" + safe + "');", null);
                     }
-                    @Override public void onPartialResults(Bundle partialResults) {}
+                    @Override public void onPartialResults(Bundle partialResults) {
+                        ArrayList<String> matches = partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                        if (matches != null && !matches.isEmpty() && webView != null) {
+                            String safe = matches.get(0).replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ");
+                            webView.evaluateJavascript("window.onNativeSpeechPartial && window.onNativeSpeechPartial('" + safe + "');", null);
+                        }
+                    }
                     @Override public void onEvent(int eventType, Bundle params) {}
                 });
                 Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
                 i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
                 String locale = "en".equals(langTag) ? "en-IN" : "hi-IN";
                 i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale);
                 i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, locale);
                 i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
                 speechRecognizer.startListening(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void hapticTap(String style) {
+            mainHandler.post(() -> {
+                if (webView == null) return;
+                int code = "strong".equals(style)
+                    ? android.view.HapticFeedbackConstants.LONG_PRESS
+                    : android.view.HapticFeedbackConstants.KEYBOARD_TAP;
+                webView.performHapticFeedback(code, android.view.HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
             });
         }
 

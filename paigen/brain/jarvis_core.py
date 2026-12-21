@@ -43,6 +43,13 @@ _STT_FIXES = (
     (re.compile(r"\bblue\s+tooth\b", re.I), "bluetooth"),
     (re.compile(r"\bwi\s+fi\b", re.I), "wifi"),
     (re.compile(r"\bun\s+stop\b", re.I), "unstop"),
+    (re.compile(r"\bd\s+s\s+a\b", re.I), "dsa"),
+    (re.compile(r"\ba\s+p\s+m\b", re.I), "apm"),
+    (re.compile(r"\br\s+t\s+u\b", re.I), "rtu"),
+    (re.compile(r"\bmy\s+pending\s+(?:posts?|drafts?|stuff)\b", re.I), "pending approvals"),
+    (re.compile(r"\bcheck\s+my\s+work\b", re.I), "executive pulse"),
+    (re.compile(r"\bwhat(?:'s| is)\s+pending\b", re.I), "pending approvals"),
+    (re.compile(r"\bmaintain\s+everything\b", re.I), "executive pulse"),
 )
 
 _WAKE_PREFIX_RE = re.compile(
@@ -344,10 +351,28 @@ class JarvisCore:
         )
         lines.append("\n**Suggested Next Move:** Say `build in public` to turn your latest commits into a LinkedIn draft, `daily drill` for your DSA/APM rep, or `pending approvals` to clear your social queue.")
 
+        # Proactive single highest-leverage next action (Stark J.A.R.V.I.S. prioritization)
+        recommendations: List[str] = []
+        if counts["pending_approvals"] > 0:
+            recommendations.append(f"Review {counts['pending_approvals']} pending social draft(s) (`pending approvals`).")
+        if counts["high_priority"] > 0:
+            recommendations.append(f"Close {counts['high_priority']} high-priority work task(s) first (`my tasks`).")
+        if dirty_count > 0:
+            recommendations.append(f"Inspect {dirty_count} uncommitted file(s) on `{git_branch}` (`git digest`).")
+        if not recommendations:
+            recommendations.append("Clean slate — run `build in public` or `daily drill` to compound momentum.")
+
+        spoken_summary = " ".join(spoken_parts) + " " + recommendations[0].replace("`", "")
+        lines.append("\n**Priority Action:** " + recommendations[0])
+        if len(recommendations) > 1:
+            for rec in recommendations[1:]:
+                lines.append(f"- {rec}")
+
         return {
             "status": "success",
             "spoken_summary": spoken_summary,
             "text": "\n".join(lines),
+            "recommendations": recommendations,
             "project": {
                 "repo": root.name,
                 "branch": git_branch,
