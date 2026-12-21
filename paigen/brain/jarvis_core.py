@@ -71,31 +71,31 @@ _SENSITIVE_TERMS = (
 _ACK_ROTATION = {
     "phone_control": itertools.cycle((
         "Right away, sir.",
-        "Consider it done, sir.",
-        "Opening that now, sir.",
+        "As you wish, sir.",
+        "Attending to that now, sir.",
     )),
     "pc_control": itertools.cycle((
         "Routing to your workstation, sir.",
-        "Executing on your laptop now, sir.",
-        "On it — dispatching to your PC, sir.",
+        "Executing on your laptop momentarily, sir.",
+        "At once, sir — dispatching to your PC.",
     )),
     "social_life": itertools.cycle((
-        "On it, sir — staging that safely for your approval.",
-        "Understood, sir. Preparing your social draft now.",
-        "Right away, sir — nothing posts until you approve.",
+        "As you wish, sir — staging the draft safely for your review.",
+        "Understood, sir. Preparing your draft; nothing publishes without approval.",
+        "Right away, sir — awaiting your final authorization.",
     )),
     "project_maintenance": itertools.cycle((
-        "Scanning your repository and task queue now, sir.",
-        "Running a quick engineering diagnostic, sir.",
-        "Checking your commits and open priorities, sir.",
+        "Running diagnostics across your repository and queue, sir.",
+        "Inspecting commits and open priorities now, sir.",
+        "All telemetry incoming, sir — compiling your brief.",
     )),
     "coding_coaching": itertools.cycle((
-        "Pulling up a sharp drill for you, sir.",
-        "Senior engineer hat on, sir. One moment.",
+        "Preparing a sharp engineering drill, sir.",
+        "Very well, sir. Senior review mode engaged.",
     )),
     "agent_goal": itertools.cycle((
+        "Taking the controls, sir — I shall report each step.",
         "Initiating closed-loop operator now, sir.",
-        "Taking the wheel, sir — I will keep you posted step by step.",
     )),
     "conversation": itertools.cycle((
         "One moment, sir.",
@@ -103,11 +103,37 @@ _ACK_ROTATION = {
         "Right away, sir.",
     )),
 }
+_ACK_ROTATION_HI = {
+    "phone_control": itertools.cycle((
+        "जी सर, अभी कार्यवाही कर रहा हूँ।",
+        "बिल्कुल, सर। तुरंत खोल रहा हूँ।",
+    )),
+    "pc_control": itertools.cycle((
+        "जी सर, आपके लैपटॉप पर निर्देश भेज रहा हूँ।",
+        "तत्काल, सर — सिस्टम पर प्रक्रिया शुरू हो रही है।",
+    )),
+    "social_life": itertools.cycle((
+        "जी सर, ड्राफ्ट तैयार कर रहा हूँ — आपकी अनुमति के बिना कुछ भी प्रकाशित नहीं होगा।",
+        "बिल्कुल, सर। सुरक्षित ड्राफ्ट आपके अवलोकन हेतु तैयार है।",
+    )),
+    "project_maintenance": itertools.cycle((
+        "जी सर, आपके प्रोजेक्ट्स और कार्य-सूची की जांच कर रहा हूँ।",
+        "तुरंत, सर — सभी सिस्टम की रिपोर्ट तैयार कर रहा हूँ।",
+    )),
+    "conversation": itertools.cycle((
+        "जी सर, एक क्षण।",
+        "बिल्कुल, सर। जांच जारी है।",
+    )),
+}
 _ACK_LOCK = threading.Lock()
 
 
-def _next_ack(domain: str) -> str:
+def _next_ack(domain: str, text_hint: str = "") -> str:
+    is_hi = any("\u0900" <= ch <= "\u097F" for ch in (text_hint or ""))
     with _ACK_LOCK:
+        if is_hi:
+            cyc_hi = _ACK_ROTATION_HI.get(domain) or _ACK_ROTATION_HI["conversation"]
+            return next(cyc_hi)
         cyc = _ACK_ROTATION.get(domain) or _ACK_ROTATION["conversation"]
         return next(cyc)
 
@@ -253,7 +279,7 @@ class JarvisCore:
         elif len(low.split()) <= 4 and re.match(r"^(?:hi|hello|hey|thanks|thank\s+you|good\s+morning|good\s+night)\b", low):
             domain, confidence, should_ack = "conversation", 0.95, False
 
-        ack = _next_ack(domain) if should_ack else ""
+        ack = _next_ack(domain, text_hint=raw_text) if should_ack else ""
         # Update short-term session continuity
         with self._lock:
             self.state.last_domain = domain

@@ -26,13 +26,56 @@ from typing import Any, Callable, Dict, Optional
 
 logger = logging.getLogger("PaiGen.Senses.VoiceEngine")
 
-# Unified J.A.R.V.I.S. Multilingual MALE voice profile (SAME voice, pitch & cadence for EN + HI!)
+# Unified J.A.R.V.I.S. Cinema Tone Profile (English + Hindi Dubbed inspired):
+# Measured calm poise (+6% rate), warm medium-low baritone (-5Hz pitch),
+# forward clarity & narrow dynamic range — IDENTICAL voice identity in EN, Hinglish & HI.
 DEFAULT_EN_VOICE = os.getenv("PAIGEN_TTS_VOICE", "en-AU-WilliamMultilingualNeural").strip() or "en-AU-WilliamMultilingualNeural"
 DEFAULT_HI_VOICE = os.getenv("PAIGEN_TTS_HI_VOICE", DEFAULT_EN_VOICE).strip() or DEFAULT_EN_VOICE
-DEFAULT_RATE = os.getenv("PAIGEN_TTS_RATE", "+16%").strip() or "+16%"
-DEFAULT_PITCH = os.getenv("PAIGEN_TTS_PITCH", "-2Hz").strip() or "-2Hz"
-DEFAULT_SAPI_RATE = int(os.getenv("PAIGEN_SAPI_RATE", "205") or "205")
+DEFAULT_RATE = os.getenv("PAIGEN_TTS_RATE", "+6%").strip() or "+6%"
+DEFAULT_PITCH = os.getenv("PAIGEN_TTS_PITCH", "-5Hz").strip() or "-5Hz"
+DEFAULT_SAPI_RATE = int(os.getenv("PAIGEN_SAPI_RATE", "185") or "185")
+ENABLE_JARVIS_DSP = os.getenv("PAIGEN_JARVIS_DSP", "1") == "1"
 MULTILINGUAL_MALE_FALLBACKS = ("en-US-BrianMultilingualNeural", "en-US-AndrewMultilingualNeural")
+
+# Subtle studio broadcast filter modeled on J.A.R.V.I.S. acoustics:
+# - Clean low rumble cut (85Hz)
+# - Warm grounded baritone chest shelf (175Hz +2.2dB)
+# - Forward crisp articulation presence (3.3kHz +1.8dB)
+# - Narrow calm dynamic range via gentle compression (no loud spikes or panic!)
+_JARVIS_DSP_FILTER = (
+    "highpass=f=85,"
+    "equalizer=f=175:width_type=o:width=1.2:g=2.2,"
+    "equalizer=f=3300:width_type=o:width=1.4:g=1.8,"
+    "acompressor=threshold=-20dB:ratio=2.8:attack=12:release=140:makeup=2,"
+    "alimiter=limit=0.95"
+)
+
+
+def apply_jarvis_cinema_polish(mp3_bytes: bytes) -> bytes:
+    """Applies subtle warm baritone + narrow-dynamic-range studio polish to MP3 bytes locally."""
+    if not mp3_bytes or not ENABLE_JARVIS_DSP:
+        return mp3_bytes
+    try:
+        import subprocess
+        import imageio_ffmpeg
+
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        proc = subprocess.run(
+            [
+                ffmpeg_exe, "-hide_banner", "-loglevel", "error",
+                "-i", "pipe:0",
+                "-af", _JARVIS_DSP_FILTER,
+                "-f", "mp3", "-b:a", "96k", "pipe:1",
+            ],
+            input=mp3_bytes,
+            capture_output=True,
+            timeout=10,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            return proc.stdout
+    except Exception:
+        pass
+    return mp3_bytes
 
 try:
     import edge_tts
@@ -171,7 +214,8 @@ class VoiceEngine:
             "sapi_rate": DEFAULT_SAPI_RATE,
             "gender": "male",
             "unified_bilingual": self.en_voice == self.hi_voice,
-            "style": "jarvis_unified_multilingual_male",
+            "dsp_polish": ENABLE_JARVIS_DSP,
+            "style": "jarvis_cinema_en_hi_unified",
         }
 
     def select_voice(self, text: str, voice_override: Optional[str] = None) -> str:
@@ -324,6 +368,7 @@ class VoiceEngine:
                     try:
                         raw = _run_edge_tts_sync(clean, cand, target_rate, target_pitch)
                         if raw:
+                            raw = apply_jarvis_cinema_polish(raw)
                             break
                     except Exception as e:
                         logger.warning(f"edge-tts ({cand}) synthesis failed: {e}")

@@ -924,8 +924,8 @@ class handler(BaseHTTPRequestHandler):
                 self._send_json({"status": "error", "message": "Missing text"}, status=400)
                 return
             voice_ov = ((qs.get("voice") or [""])[0]).strip().lower()
-            rate_ov = ((qs.get("rate") or [""])[0]).strip() or "+16%"
-            pitch_ov = ((qs.get("pitch") or [""])[0]).strip() or "-2Hz"
+            rate_ov = ((qs.get("rate") or [""])[0]).strip() or "+6%"
+            pitch_ov = ((qs.get("pitch") or [""])[0]).strip() or "-5Hz"
             has_deva = any("\u0900" <= c <= "\u097F" for c in text)
             if voice_ov == "madhur":
                 target_voice = "hi-IN-MadhurNeural"
