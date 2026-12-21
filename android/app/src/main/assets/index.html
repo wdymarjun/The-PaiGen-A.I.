@@ -326,6 +326,11 @@
           <button class="btn btn-ghost btn-sm" onclick="sendMainQuery('stop operator')" title="Abort active operator">⏹</button>
         </div>
         <div class="grid-3" style="margin-top:8px;">
+          <button class="btn btn-cyan btn-sm" onclick="runJarvisPulse()">⚡ Pulse</button>
+          <button class="btn btn-ghost btn-sm" onclick="runPhoneOpQuick('daily drill')">DSA/APM</button>
+          <button class="btn btn-ghost btn-sm" onclick="runPhoneOpQuick('build in public')">Git Post</button>
+        </div>
+        <div class="grid-3" style="margin-top:6px;">
           <button class="btn btn-ghost btn-sm" onclick="sendMainQuery('remember my face as Arjun')">👁 Enroll Face</button>
           <button class="btn btn-ghost btn-sm" onclick="sendMainQuery('who am i')">💙 Bond Check</button>
           <button class="btn btn-ghost btn-sm" onclick="sendMainQuery('what have you noticed about me')">🧠 My Habits</button>
@@ -1413,11 +1418,113 @@
       sendMainQuery(g.startsWith('agent:') ? g : 'agent: ' + g);
     }
 
-    async function sendMainQuery(query) {
+    // ─── J.A.R.V.I.S. v6.8 Pre-Flight Understanding, STT Cleanup & Follow-Up Memory ───
+    let _lastDraftId = null;
+    let _lastTaskId = null;
+    let _ackTurn = 0;
+
+    function normalizeJarvisSpeech(raw) {
+      let s = String(raw || '').replace(/\s+/g, ' ').trim();
+      s = s.replace(/\b(?:um+|uh+|er+|hmm+)\b\s*/gi, '');
+      s = s.replace(/\blink\s*din\b|\blinked\s+in\b/gi, 'linkedin');
+      s = s.replace(/\bgit\s+hub\b/gi, 'github');
+      s = s.replace(/\byou\s+tube\b/gi, 'youtube');
+      s = s.replace(/\bg\s+c\s*mob\b|\bg\s+cmob\b/gi, 'gcmob');
+      s = s.replace(/\bwhats\s+app\b/gi, 'whatsapp');
+      s = s.replace(/\bchat\s+gpt\b/gi, 'chatgpt');
+      s = s.replace(/\bpai\s*gen\b|\bpie\s+gen\b/gi, 'paigen');
+      s = s.replace(/\bwi\s+fi\b/gi, 'wifi');
+      s = s.replace(/\bblue\s+tooth\b/gi, 'bluetooth');
+      s = s.replace(/\bun\s+stop\b/gi, 'unstop');
+      s = s.replace(/^(?:(?:hey|hi|ok|okay|yo)\s+)?(?:jarvis|paigen|buddy|bro)[,:\s]+/i, '');
+      s = s.replace(/^(?:can\s+you|could\s+you|please|just|quickly)\s+/i, '');
+      s = s.replace(/\s+please[.!?]*$/i, '').trim();
+      const low = s.toLowerCase();
+      if (_lastDraftId !== null) {
+        if (/^(?:approve\s+it|approve\s+that|approve\s+draft)$/.test(low)) return 'approve draft ' + _lastDraftId;
+        if (/^(?:reject\s+it|reject\s+that|discard\s+it)$/.test(low)) return 'reject draft ' + _lastDraftId;
+        if (/^(?:type\s+it|type\s+that|type\s+comment)$/.test(low)) return 'type draft ' + _lastDraftId;
+        if (/^(?:publish\s+it|post\s+it)$/.test(low)) return 'publish draft ' + _lastDraftId;
+      }
+      if (_lastTaskId !== null && /^(?:complete\s+it|mark\s+it\s+done|finish\s+it)$/.test(low)) {
+        return 'complete task ' + _lastTaskId;
+      }
+      return s;
+    }
+
+    function _jarvisClarifyIfVague(cmd) {
+      const low = cmd.toLowerCase().trim();
+      const map = {
+        'send it': 'Which recipient and platform should I stage that message for, sir?',
+        'message him': 'Who should I draft that message for, and what should it say, sir?',
+        'message her': 'Who should I draft that message for, and what should it say, sir?',
+        'post it': 'Which draft number should I mark ready or publish, sir?',
+        'open that': 'Which app or website should I open, sir?',
+        'fix it': 'Which file, error, or project issue should I inspect first, sir?'
+      };
+      return map[low] || null;
+    }
+
+    function _pickJarvisAck(cmd) {
+      const low = cmd.toLowerCase();
+      const pools = {
+        pulse: ['Scanning your projects and social queue now, sir.', 'Running an executive diagnostic, sir.'],
+        social: ['On it, sir — staging that safely for your approval.', 'Right away, sir. Nothing posts until you approve.'],
+        agent: ['Initiating closed-loop operator now, sir.', 'Taking the wheel, sir — I will keep you posted.'],
+        pc: ['Routing to your workstation now, sir.', 'Executing on your laptop, sir.'],
+        general: ['Right away, sir.', 'One moment, sir.', 'Checking that now, sir.']
+      };
+      const key = /pulse|status report|check everything|maintain my projects/.test(low) ? 'pulse'
+        : /linkedin|tweet|comment|draft|approve|publish|email|whatsapp/.test(low) ? 'social'
+        : /^agent:/.test(low) ? 'agent'
+        : /\bon\s+(?:my\s+)?(?:pc|laptop)\b/.test(low) ? 'pc'
+        : 'general';
+      const arr = pools[key];
+      return arr[(_ackTurn++) % arr.length];
+    }
+
+    function _trackEntitiesFromReply(reply) {
+      const dm = String(reply || '').match(/Draft\s+#(\d+)/i);
+      if (dm) _lastDraftId = parseInt(dm[1], 10);
+      const tm = String(reply || '').match(/task\s+\*\*#(\d+)\*\*/i);
+      if (tm) _lastTaskId = parseInt(tm[1], 10);
+    }
+
+    async function runJarvisPulse() {
+      switchTab('tab-core');
       stopSpeechQueue();
+      speakOut('Running your executive pulse across projects and social queue, sir.', 'en', null);
+      try {
+        const res = await fetch(SERVER_URL + '/api/jarvis/pulse');
+        const data = await res.json();
+        const txt = data.text || 'Pulse complete.';
+        addChatMsg('mainChatBox', txt, 'ai');
+        if (data.spoken_summary) speakOut(data.spoken_summary, 'en', null);
+      } catch (e) {
+        addChatMsg('mainChatBox', 'Could not reach PC/Render server for project pulse. Phone operator controls still work offline.', 'sys');
+      }
+    }
+
+    async function sendMainQuery(rawQuery) {
+      stopSpeechQueue();
+      const query = normalizeJarvisSpeech(rawQuery);
+      if (!query) return;
       const targetSel = document.getElementById('cfgChatTarget');
       const selectedTarget = targetSel ? targetSel.value : 'auto';
-      const low = String(query || '').toLowerCase();
+      const low = String(query).toLowerCase();
+
+      // Clarification-before-action guard for vague voice commands
+      const clarify = _jarvisClarifyIfVague(query);
+      if (clarify) {
+        addChatMsg('mainChatBox', clarify, 'ai');
+        speakOut(clarify, 'en', null);
+        return;
+      }
+
+      if (/\b(?:jarvis\s+pulse|executive\s+pulse|status\s+report|maintain\s+my\s+projects|check\s+everything)\b/.test(low)) {
+        await runJarvisPulse();
+        return;
+      }
 
       if (/^stop\s+(?:agent|plan|hover)$/.test(low.trim())) {
         stopPhoneAgent();
@@ -1470,8 +1577,11 @@
         speakOut(phoneRes.reply, 'en', null);
       }
 
-      // 2. Forward to Connected PC / Render Server
-      document.getElementById('coreStatus').innerText = 'Routing to ' + (wantPcOnly || wantBoth ? 'connected PC...' : 'Render + PC...');
+      // 2. Forward to Connected PC / Render Server (with instant J.A.R.V.I.S. pre-acknowledgement!)
+      document.getElementById('coreStatus').innerText = 'On it, sir — processing...';
+      if (!phoneRes && query.split(/\s+/).length >= 2) {
+        speakOut(_pickJarvisAck(query), 'en', null);
+      }
       const apiTarget = wantPcOnly || wantBoth ? 'pc' : (selectedTarget === 'render' ? 'render' : 'auto');
       try {
         const res = await fetch(SERVER_URL + '/api/chat', {
@@ -1481,8 +1591,9 @@
         });
         const data = await res.json();
         const reply = data.reply || data.message || 'Done.';
+        _trackEntitiesFromReply(reply);
         const hasHi = /[\u0900-\u097F]/.test(reply);
-        if (!phoneRes) speakOut(reply, hasHi ? 'hi' : 'en', null);
+        if (!phoneRes) speakOut(data.spoken_summary || reply, hasHi ? 'hi' : 'en', null);
         addChatMsg('mainChatBox', (wantBoth ? '[PC] ' : '') + reply, 'ai');
         if (data.job_id) {
           pollJobUntilDone(data.job_id);

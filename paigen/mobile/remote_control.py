@@ -944,6 +944,29 @@ class RemotePCController:
                 except Exception as exc:
                     return {"status": "error", "reply": f"Face enrollment paused: {exc}", "action": "enroll_face"}
 
+            # J.A.R.V.I.S. Pre-Flight Understanding (STT cleanup, pronoun resolution, Executive Pulse)
+            try:
+                from paigen.brain.jarvis_core import JarvisCore
+                _jcore = JarvisCore.get_instance()
+                _jintent = _jcore.understand_intent(q_clean)
+                if _jintent.get("risk") == "blocked":
+                    return {"status": "blocked", "reply": _jintent["jarvis_ack"], "action": "jarvis_blocked"}
+                if _jintent.get("needs_clarification") and len(q_clean.split()) <= 3:
+                    return {"status": "success", "reply": _jintent["clarifying_question"], "action": "jarvis_clarify"}
+                q_clean = _jintent.get("normalized_command") or q_clean
+                low = q_clean.lower()
+                if re.search(r"\b(jarvis\s+pulse|executive\s+pulse|status\s+report|maintain\s+my\s+projects|check\s+everything)\b", low):
+                    pulse = _jcore.run_executive_pulse()
+                    return {
+                        "status": "success",
+                        "reply": pulse["text"],
+                        "spoken_summary": pulse["spoken_summary"],
+                        "action": "jarvis_pulse",
+                        "details": pulse,
+                    }
+            except Exception as exc:
+                logger.debug("JarvisCore pre-flight skipped: %s", exc)
+
             muse_m = re.match(r"^(?:muse|contemplate|deep\s+think)\s*:\s*(.+)$", q_clean, re.IGNORECASE)
             if muse_m:
                 goal = muse_m.group(1).strip()

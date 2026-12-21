@@ -964,6 +964,35 @@ def _brain_worker():
         text = chat_q.get()
         _set_emotion(Emotion.THINKING)
 
+        # 0. J.A.R.V.I.S. Pre-Flight Understanding + Instant Spoken Ack (zero dead silence!)
+        try:
+            from paigen.brain.jarvis_core import JarvisCore
+            _jcore = JarvisCore.get_instance()
+            _jinfo = _jcore.understand_intent(text)
+            if _jinfo.get("risk") == "blocked":
+                _set_emotion(Emotion.HAPPY)
+                speak(_jinfo["jarvis_ack"])
+                chat_q.task_done()
+                continue
+            if _jinfo.get("needs_clarification") and len((text or "").split()) <= 3:
+                _set_emotion(Emotion.HAPPY)
+                speak(_jinfo["clarifying_question"])
+                chat_q.task_done()
+                continue
+            cleaned_t = _jinfo.get("normalized_command") or text
+            if any(k in cleaned_t.lower() for k in ("jarvis pulse", "executive pulse", "status report", "check everything", "maintain my projects")):
+                pulse = _jcore.run_executive_pulse()
+                _set_emotion(Emotion.HAPPY)
+                speak_chunk(pulse["spoken_summary"])
+                ui_msg_q.put(f"🤖 {pulse['text']}")
+                chat_q.task_done()
+                continue
+            if _jinfo.get("should_speak_ack") and _jinfo.get("jarvis_ack"):
+                speak_chunk(_jinfo["jarvis_ack"])
+            text = cleaned_t
+        except Exception:
+            pass
+
         # 1. Check face-memory commands & DesktopController actions with real-time UI updates
         face_cmd_reply = _handle_camera_identity_command(text)
         if face_cmd_reply:

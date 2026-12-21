@@ -1556,6 +1556,25 @@ async def handle_owner_preferences(request: web.Request) -> web.Response:
     return web.json_response({"status": "success", "preferences": hub.get_preferences()})
 
 
+async def handle_jarvis_pulse(request: web.Request) -> web.Response:
+    """Runs read-only J.A.R.V.I.S. Executive Pulse across live git projects & social queue."""
+    from paigen.brain.jarvis_core import JarvisCore
+    loop = asyncio.get_event_loop()
+    pulse = await loop.run_in_executor(None, JarvisCore.get_instance().run_executive_pulse)
+    return web.json_response(pulse)
+
+
+async def handle_jarvis_understand(request: web.Request) -> web.Response:
+    """Sub-5ms pre-execution intent understanding, STT normalization & spoken pre-ack."""
+    from paigen.brain.jarvis_core import JarvisCore
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"status": "error", "message": "Invalid JSON body"}, status=400)
+    res = JarvisCore.get_instance().understand_intent(str(body.get("text", "")))
+    return web.json_response({"status": "success", **res})
+
+
 async def handle_phone_agent_step(request: web.Request) -> web.Response:
     """Closed-loop Android Accessibility planner: observes live JSON tree -> returns next safe step."""
     from paigen.brain.phone_agent import MusePhoneAgent
@@ -1605,6 +1624,8 @@ def create_gateway_app() -> web.Application:
     app.router.add_get("/api/owner/preferences", handle_owner_preferences)
     app.router.add_post("/api/owner/preferences", handle_owner_preferences)
     app.router.add_post("/api/agent/phone_step", handle_phone_agent_step)
+    app.router.add_get("/api/jarvis/pulse", handle_jarvis_pulse)
+    app.router.add_post("/api/jarvis/understand", handle_jarvis_understand)
     app.router.add_get("/api/sentinel/status", handle_sentinel_status)
     app.router.add_post("/api/sentinel/control", handle_sentinel_control)
     app.router.add_get("/api/sentinel/frame", handle_sentinel_frame)
