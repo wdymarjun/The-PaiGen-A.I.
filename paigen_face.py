@@ -108,18 +108,18 @@ class Emotion(Enum):
     SPEAKING  = auto()
     SLEEPING  = auto()
 
-# Neon core colors per emotion
+# Strict monochrome OLED luminance steps per state (zero neon rainbow)
 NEON_COLOR = {
-    Emotion.IDLE:      (0,   229, 255),   # cyan
-    Emotion.HAPPY:     (105, 255, 71),    # lime green
-    Emotion.EXCITED:   (255, 64,  129),   # hot pink
-    Emotion.SAD:       (121, 134, 203),   # indigo
-    Emotion.THINKING:  (255, 215, 64),    # amber
-    Emotion.SURPRISED: (255, 110, 64),    # orange
-    Emotion.CURIOUS:   (179, 136, 255),   # purple
-    Emotion.LISTENING: (64,  196, 255),   # sky blue
-    Emotion.SPEAKING:  (105, 255, 71),    # lime green
-    Emotion.SLEEPING:  (84,  110, 122),   # blue-grey
+    Emotion.IDLE:      (232, 232, 232),
+    Emotion.HAPPY:     (255, 255, 255),
+    Emotion.EXCITED:   (255, 255, 255),
+    Emotion.SAD:       (168, 168, 168),
+    Emotion.THINKING:  (240, 240, 240),
+    Emotion.SURPRISED: (255, 255, 255),
+    Emotion.CURIOUS:   (220, 220, 220),
+    Emotion.LISTENING: (255, 255, 255),
+    Emotion.SPEAKING:  (255, 255, 255),
+    Emotion.SLEEPING:  (110, 110, 110),
 }
 
 EMOTION_LABEL = {
@@ -1126,474 +1126,494 @@ def _brain_worker():
         chat_q.task_done()
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  NEON FACE RENDERER — Expressive ( ◠ ‿ ◠ ) with Silky Smooth Animations
+#  MONOCHROME 3D GEODESIC CORE — Matches PaiGen APK v7.1.0 exactly
 # ─────────────────────────────────────────────────────────────────────────────
 class NeonFace:
     """
-    Draws the cute, minimalist, expressive PaiGen ( ◠ ‿ ◠ ) avatar on a tkinter Canvas
-    using layered neon glow simulation with silky smooth organic animations:
-      - Breathing & floating sinusoidal bob
-      - Responsive head micro-tilt and sway
-      - Organic eye blinking (◠ -> - -> ◠ with elastic bounce)
-      - Synchronized talking mouth movements (‿ <-> ヮ)
-      - Soft rosy glowing cheek blushes
-      - Pulsing neon ring and ambient sparkles
+    Renders PaiGen's interactive multi-shell 3D monochrome titanium/obsidian core
+    on a pure #000000 tkinter Canvas:
+      - Depth-sorted Lambertian-lit geodesic icosahedron faces
+      - Counter-rotating inner octahedron crystal (multi-shell parallax)
+      - Triple calibrated gyroscopic gimbal rings with 12-degree dial ticks
+      - 56-bar radial precision dial waveform reacting to voice/speaking state
+      - Mouse-drag 3D orbit with smooth inertia & click shockwave ripples
+      - Optional brushed-aluminum 3D backdrop & kill-switch dimmed state
     """
 
-    GLOW_LAYERS = [(16, 0.08), (12, 0.14), (8, 0.22), (5, 0.35), (3, 0.55), (1, 0.80), (0, 1.0)]
-
     def __init__(self, canvas, cx: int, cy: int, face_r: int = 112):
-        self.c  = canvas
+        self.c = canvas
         self.cx = cx
         self.cy = cy
-        self.r  = face_r
+        self.r = face_r
         self.tick = 0
-
-        # Smooth interpolation state
-        self._cur_params  = dict(FACE_PARAMS[Emotion.IDLE])
-        self._src_params  = dict(FACE_PARAMS[Emotion.IDLE])
-        self._dst_params  = dict(FACE_PARAMS[Emotion.IDLE])
-        self._lerp_t      = 1.0
-        self._lerp_speed  = 0.045
+        self.killed = False
 
         self._cur_rgb = NEON_COLOR[Emotion.IDLE]
-        self._src_rgb = NEON_COLOR[Emotion.IDLE]
-        self._dst_rgb = NEON_COLOR[Emotion.IDLE]
+        self._src_rgb = self._cur_rgb
+        self._dst_rgb = self._cur_rgb
+        self._lerp_t = 1.0
         self._prev_target = Emotion.IDLE
 
-        # Blinking animation state
-        self._blink_timer = 90
-        self._blink_phase = 0.0    # 0.0 = open ◠, 1.0 = closed line -
-        self._is_blinking = False
+        # 3D orbit & interaction state
+        self.rot_x = 0.28
+        self.rot_y = 0.45
+        self.vel_x = 0.0022
+        self.vel_y = 0.0075
+        self.dragging = False
+        self.pulse_boost = 0.0
+        self.shockwaves = []  # list of [radius, alpha]
 
-        # Head sway & float
-        self._float_y = 0.0
-        self._tilt_angle = 0.0
+        # Build unit icosahedron vertices, edges, and triangular faces
+        phi = (1.0 + math.sqrt(5.0)) / 2.0
+        raw_v = [
+            (-1, phi, 0), (1, phi, 0), (-1, -phi, 0), (1, -phi, 0),
+            (0, -1, phi), (0, 1, phi), (0, -1, -phi), (0, 1, -phi),
+            (phi, 0, -1), (phi, 0, 1), (-phi, 0, -1), (-phi, 0, 1),
+        ]
+        self._verts = []
+        for x, y, z in raw_v:
+            ln = math.sqrt(x * x + y * y + z * z)
+            self._verts.append((x / ln, y / ln, z / ln))
+        self._edges = []
+        for i in range(len(self._verts)):
+            for j in range(i + 1, len(self._verts)):
+                a, b = self._verts[i], self._verts[j]
+                if math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2) < 1.15:
+                    self._edges.append((i, j))
+        self._faces = [
+            (0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11),
+            (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8),
+            (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9),
+            (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1),
+        ]
+        # Inner counter-rotating octahedron crystal
+        self._oct_v = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+        self._oct_e = [(0, 2), (0, 3), (0, 4), (0, 5), (1, 2), (1, 3), (1, 4), (1, 5), (2, 4), (4, 3), (3, 5), (5, 2)]
 
-        # Mouth talking phase
-        self._mouth_phase = 0.0
+        # Orbital signal nodes
+        self._particles = [
+            {"a": (i / 32.0) * math.pi * 2.0, "r": 1.18 + (i % 4) * 0.08, "s": (1 if i % 2 == 0 else -1) * (0.008 + (i % 5) * 0.002), "tilt": ((i % 3) - 1) * 0.56}
+            for i in range(32)
+        ]
 
-        # Sparkle phase
-        self._sparkle_phase = 0.0
+    @staticmethod
+    def _gray(val: float) -> str:
+        v = max(0, min(255, int(round(val))))
+        return f"#{v:02x}{v:02x}{v:02x}"
+
+    def _rot_pt(self, x: float, y: float, z: float, rx: float, ry: float):
+        cy, sy = math.cos(ry), math.sin(ry)
+        x1 = x * cy + z * sy
+        z1 = -x * sy + z * cy
+        cx, sx = math.cos(rx), math.sin(rx)
+        y1 = y * cx - z1 * sx
+        z2 = y * sx + z1 * cx
+        return x1, y1, z2
+
+    def _proj(self, x: float, y: float, z: float, rx: float, ry: float, rad: float):
+        x1, y1, z2 = self._rot_pt(x, y, z, rx, ry)
+        sc = 2.95 / (2.95 - z2)
+        return self.cx + x1 * rad * sc, self.cy + y1 * rad * sc, z2, x1, y1
+
+    def trigger_pulse(self):
+        self.pulse_boost = 0.9
+        self.shockwaves.append([22.0, 0.85])
 
     def update_target(self, emotion: Emotion):
         if emotion != self._prev_target:
             self._prev_target = emotion
-            self._src_params  = dict(self._cur_params)
-            self._dst_params  = dict(FACE_PARAMS[emotion])
-            self._src_rgb     = self._cur_rgb
-            self._dst_rgb     = NEON_COLOR[emotion]
-            self._lerp_t      = 0.0
+            self._src_rgb = self._cur_rgb
+            self._dst_rgb = NEON_COLOR[emotion]
+            self._lerp_t = 0.0
 
     def tick_animate(self):
         self.tick += 1
-        p = self._cur_params
-
-        # 1. Smooth emotion lerp transition (smoothstep)
+        self.pulse_boost *= 0.90
         if self._lerp_t < 1.0:
-            self._lerp_t = min(1.0, self._lerp_t + self._lerp_speed)
+            self._lerp_t = min(1.0, self._lerp_t + 0.06)
             t3 = self._lerp_t * self._lerp_t * (3.0 - 2.0 * self._lerp_t)
-            self._cur_params = _lerp_params(self._src_params, self._dst_params, t3)
-            r1, g1, b1 = self._src_rgb
-            r2, g2, b2 = self._dst_rgb
-            self._cur_rgb = (
-                int(r1 + (r2 - r1) * t3),
-                int(g1 + (g2 - g1) * t3),
-                int(b1 + (b2 - b1) * t3),
-            )
-            if self._lerp_t >= 1.0:
-                state.emotion = state.target_emotion
+            self._cur_rgb = tuple(int(self._src_rgb[i] + (self._dst_rgb[i] - self._src_rgb[i]) * t3) for i in range(3))
 
-        # 2. Organic breathing & floating bob
-        bob_speed = p.get("bob_speed", 0.045)
-        bob_amp   = p.get("bob_amp", 4.5)
-        self._float_y = math.sin(self.tick * bob_speed) * bob_amp
-
-        # 3. Micro head sway & tilt
-        base_tilt = p.get("tilt", 0.0)
-        self._tilt_angle = base_tilt + math.sin(self.tick * 0.03) * 0.025
-
-        # 4. Organic Blinking Animation (◠ -> - -> ◠)
-        em = state.emotion
-        if em == Emotion.SLEEPING:
-            self._blink_phase = min(1.0, self._blink_phase + 0.1)
-        else:
-            if not self._is_blinking:
-                self._blink_timer -= 1
-                if self._blink_timer <= 0:
-                    self._is_blinking = True
-                    self._blink_phase = 0.0
+        if not self.dragging and not self.killed:
+            em = state.emotion
+            if em == Emotion.SPEAKING or state.speaking:
+                base_spin = 0.028
+            elif em == Emotion.LISTENING or state.is_listening:
+                base_spin = 0.022
+            elif em == Emotion.THINKING:
+                base_spin = 0.019
+            elif em == Emotion.SLEEPING:
+                base_spin = 0.004
             else:
-                if self._blink_phase < 1.0:
-                    self._blink_phase = min(1.0, self._blink_phase + 0.32)
-                else:
-                    self._is_blinking = False
-                    self._blink_timer = random.randint(80, 220)
-            if not self._is_blinking and self._blink_phase > 0.0:
-                self._blink_phase = max(0.0, self._blink_phase - 0.22)
+                base_spin = 0.011
+            self.vel_y += (base_spin - self.vel_y) * 0.06
+            self.vel_x += (0.0028 - self.vel_x) * 0.06
+            self.rot_y += self.vel_y
+            self.rot_x += self.vel_x
 
-        # 5. Speech mouth animation
-        if state.speaking:
-            self._mouth_phase += 0.25
-        else:
-            self._mouth_phase += 0.04
-        self._mouth_phase %= (2.0 * math.pi)
-
-        # 6. Sparkle twinkle
-        self._sparkle_phase = (self._sparkle_phase + 0.05) % (2.0 * math.pi)
-
-    def _rotate_pt(self, x: float, y: float, ox: float, oy: float, angle: float):
-        if abs(angle) < 0.001:
-            return x, y
-        ca, sa = math.cos(angle), math.sin(angle)
-        dx, dy = x - ox, y - oy
-        return ox + dx * ca - dy * sa, oy + dx * sa + dy * ca
+        alive = []
+        for sw in self.shockwaves:
+            sw[0] += 4.2
+            sw[1] *= 0.90
+            if sw[1] > 0.05 and sw[0] < self.r * 1.48:
+                alive.append(sw)
+        self.shockwaves = alive
 
     def draw(self):
-        p   = self._cur_params
-        rgb = self._cur_rgb
-        cx  = self.cx
-        cy  = self.cy + self._float_y
-        r   = self.r
-        tilt = self._tilt_angle
-
-        # ── 1. Neon Outer Ring ───────────────────────────────────────────────
-        pulse_spd = p.get("pulse_speed", 0.6)
-        pulse_amp = p.get("pulse_amp", 3.0)
-        pulse = pulse_amp * math.sin(self.tick * 0.04 * pulse_spd)
-        self._neon_oval(cx, cy, r + pulse, 2.5, rgb)
-
-        # ── 2. Cheeks: Rosy Glowing Neon Blushes ─────────────────────────────
-        blush_level = p.get("blush", 0.65) * (0.85 + 0.15 * math.sin(self.tick * 0.05))
-        if blush_level > 0.08:
-            blush_rgb = (255, 115, 160)
-            bw, bh = 15, 6
-            c_lx, c_ly = self._rotate_pt(cx - 58, cy + 16, cx, cy, tilt)
-            c_rx, c_ry = self._rotate_pt(cx + 58, cy + 16, cx, cy, tilt)
-            for rd, bf in [(8, 0.10), (5, 0.22), (2, 0.45), (0, 0.80)]:
-                b_col = _dim_color(blush_rgb, bf * blush_level)
-                self.c.create_oval(c_lx - bw - rd, c_ly - bh - rd, c_lx + bw + rd, c_ly + bh + rd, fill=b_col, outline="")
-                self.c.create_oval(c_rx - bw - rd, c_ry - bh - rd, c_rx + bw + rd, c_ry + bh + rd, fill=b_col, outline="")
-
-        # ── 3. Eyes: Cute Upward Arches ( ◠ and ◠ ) ──────────────────────────
-        ex_l, ey_l = self._rotate_pt(cx - 44, cy - 14, cx, cy, tilt)
-        ex_r, ey_r = self._rotate_pt(cx + 44, cy - 14, cx, cy, tilt)
-        self._draw_eye_arch(ex_l, ey_l, rgb, p, is_left=True)
-        self._draw_eye_arch(ex_r, ey_r, rgb, p, is_left=False)
-
-        # ── 4. Mouth: Sweet Curved Smile ( ‿ ) ───────────────────────────────
-        mx, my = self._rotate_pt(cx, cy + 34, cx, cy, tilt)
-        self._draw_smile_mouth(mx, my, rgb, p)
-
-        # ── 5. Ambient Twinkling Sparkles ────────────────────────────────────
-        sx1, sy1 = self._rotate_pt(cx + r * 0.72, cy - r * 0.60, cx, cy, tilt * 0.5)
-        self._draw_sparkle(sx1, sy1, rgb, 6)
-
-    # ── Drawing Helpers ───────────────────────────────────────────────────────
-    def _neon_oval(self, cx, cy, r, lw, rgb):
-        for rd, bf in self.GLOW_LAYERS:
-            col = _dim_color(rgb, bf)
-            rr  = r + rd
-            self.c.create_oval(cx-rr, cy-rr, cx+rr, cy+rr, outline=col, width=lw + rd*0.3, fill="")
-
-    def _neon_arc(self, x0, y0, x1, y1, start, extent, lw, rgb, style="arc"):
-        for rd, bf in self.GLOW_LAYERS:
-            col = _dim_color(rgb, bf)
-            self.c.create_arc(x0-rd, y0-rd, x1+rd, y1+rd, start=start, extent=extent, style=style, outline=col, width=lw + rd*0.25)
-
-    def _draw_eye_arch(self, ex: float, ey: float, rgb, p: dict, is_left: bool):
-        ew = p.get("eye_w", 22.0)
-        eh = p.get("eye_h", 15.0)
-        arch = p.get("eye_arch", 1.0)
-        blink = self._blink_phase
-
-        effective_h = eh * (1.0 - blink) * abs(arch)
-
-        # If fully closed / blinking -> draw smooth horizontal eyelid line: -
-        if effective_h < 1.8:
-            for rd, bf in self.GLOW_LAYERS[:6]:
-                col = _dim_color(rgb, bf)
-                self.c.create_line(
-                    ex - ew - rd*0.4, ey,
-                    ex + ew + rd*0.4, ey,
-                    fill=col, width=2.6 + rd*0.28
-                )
+        c = self.c
+        cx, cy = self.cx, self.cy
+        em = state.emotion
+        if self.killed:
+            energy = 0.0
+        elif em == Emotion.SPEAKING or state.speaking:
+            energy = 0.55 + 0.35 * abs(math.sin(self.tick * 0.34))
+        elif em == Emotion.LISTENING or state.is_listening:
+            energy = 0.42 + 0.25 * abs(math.sin(self.tick * 0.24))
+        elif em == Emotion.THINKING:
+            energy = 0.32 + 0.14 * abs(math.sin(self.tick * 0.18))
+        elif em == Emotion.SLEEPING:
+            energy = 0.04
         else:
-            if arch >= 0:
-                # Classic upward happy arch: ◠
-                for rd, bf in self.GLOW_LAYERS:
-                    col = _dim_color(rgb, bf)
-                    self.c.create_arc(
-                        ex - ew - rd, ey - effective_h - rd,
-                        ex + ew + rd, ey + effective_h + rd,
-                        start=0, extent=180, style="arc",
-                        outline=col, width=2.8 + rd*0.25
-                    )
+            energy = 0.14 + 0.05 * math.sin(self.tick * 0.07)
+
+        r_base = max(72.0, float(self.r))
+        r_core = r_base * (0.56 + energy * 0.09 + self.pulse_boost * 0.07)
+
+        # Tap / click shockwave ripples
+        for rad, alpha in self.shockwaves:
+            col = self._gray(255 * alpha)
+            c.create_oval(cx - rad, cy - rad, cx + rad, cy + rad, outline=col, width=1.2)
+
+        # Triple calibrated 3D gyroscopic gimbal rings
+        rings = [
+            (r_base * (1.06 + energy * 0.05), 1.18 + math.sin(self.tick * 0.015) * 0.16, self.tick * 0.016, 0.28 + energy * 0.24, True),
+            (r_base * (0.89 + energy * 0.04), 0.56 - math.cos(self.tick * 0.018) * 0.20, -self.tick * 0.022, 0.48 + energy * 0.24, False),
+            (r_base * (0.72 + energy * 0.03), -0.78 + math.sin(self.tick * 0.022) * 0.22, self.tick * 0.026, 0.30 + energy * 0.20, False),
+        ]
+        for rad, tx, ty, alpha, with_ticks in rings:
+            pts = []
+            for s in range(60):
+                ang = (s / 59.0) * math.pi * 2.0
+                px, py, *_ = self._proj(math.cos(ang), math.sin(ang), 0.0, tx, ty, rad)
+                pts.extend((px, py))
+            col = self._gray(255 * (0.14 if self.killed else min(0.95, alpha)))
+            c.create_line(*pts, fill=col, width=1.15)
+            if with_ticks:
+                tcol = self._gray(255 * (0.12 if self.killed else 0.45))
+                for t in range(12):
+                    ta = (t / 12.0) * math.pi * 2.0
+                    x1, y1, *_ = self._proj(math.cos(ta), math.sin(ta), 0.0, tx, ty, rad - 3.5)
+                    x2, y2, *_ = self._proj(math.cos(ta), math.sin(ta), 0.0, tx, ty, rad + 3.5)
+                    c.create_line(x1, y1, x2, y2, fill=tcol, width=1.1)
+
+        # 56-bar radial precision dial waveform
+        r_dial = r_base * 1.18
+        for i in range(56):
+            a = (i / 56.0) * math.pi * 2.0 + self.tick * 0.005
+            if self.killed:
+                amp = 2.0
+            elif em == Emotion.SPEAKING or state.speaking:
+                amp = 4.0 + abs(math.sin(self.tick * 0.42 + i * 0.65)) * 18.0
+            elif em == Emotion.LISTENING or state.is_listening:
+                amp = 3.0 + abs(math.sin(self.tick * 0.30 + i * 0.85)) * 13.0
             else:
-                # Downward droopy arch (sad / sleepy): ◡
-                for rd, bf in self.GLOW_LAYERS:
-                    col = _dim_color(rgb, bf)
-                    self.c.create_arc(
-                        ex - ew - rd, ey - effective_h - rd,
-                        ex + ew + rd, ey + effective_h + rd,
-                        start=180, extent=180, style="arc",
-                        outline=col, width=2.8 + rd*0.25
-                    )
+                amp = 6.5 if (i % 7 == 0) else 2.2
+            x0, y0 = cx + math.cos(a) * r_dial, cy + math.sin(a) * r_dial
+            x1, y1 = cx + math.cos(a) * (r_dial + amp), cy + math.sin(a) * (r_dial + amp)
+            br = 0.68 if (em in (Emotion.SPEAKING, Emotion.LISTENING) or state.speaking) else (0.38 if i % 7 == 0 else 0.16)
+            c.create_line(x0, y0, x1, y1, fill=self._gray(255 * (0.12 if self.killed else br)), width=1.4 if i % 7 == 0 else 1.0)
 
-    def _draw_smile_mouth(self, mx: float, my: float, rgb, p: dict):
-        mw = p.get("mouth_w", 28.0)
-        smile = p.get("smile", 0.85)
-        m_open = p.get("mouth_open", 0.0)
+        # Depth-sorted Lambertian-shaded geodesic icosahedron faces
+        p_verts = [self._proj(x, y, z, self.rot_x, self.rot_y, r_core) for x, y, z in self._verts]
+        lx, ly, lz = -0.42, -0.58, 0.70
+        faces_draw = []
+        for f in self._faces:
+            a, b, d = p_verts[f[0]], p_verts[f[1]], p_verts[f[2]]
+            avg_z = (a[2] + b[2] + d[2]) / 3.0
+            ux, uy, uz = b[3] - a[3], b[4] - a[4], b[2] - a[2]
+            vx, vy, vz = d[3] - a[3], d[4] - a[4], d[2] - a[2]
+            nx = uy * vz - uz * vy
+            ny = uz * vx - ux * vz
+            nz = ux * vy - uy * vx
+            nl = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+            nx, ny, nz = nx / nl, ny / nl, nz / nl
+            if nz <= -0.10:
+                continue
+            ndl = max(0.0, nx * lx + ny * ly + nz * lz)
+            faces_draw.append((avg_z, a, b, d, ndl))
+        faces_draw.sort(key=lambda it: it[0])
+        for _, a, b, d, ndl in faces_draw:
+            lum = 4 if self.killed else int(5 + ndl * 28 + energy * 10)
+            col = self._gray(lum)
+            c.create_polygon(a[0], a[1], b[0], b[1], d[0], d[1], fill=col, outline="")
 
-        # If speaking or laughing, oscillate mouth openness smoothly: ‿ <-> ヮ
-        if state.speaking:
-            m_open = max(0.25, abs(math.sin(self._mouth_phase)) * 0.95)
+        # Crisp geodesic wireframe edges
+        for i, j in self._edges:
+            a, b = p_verts[i], p_verts[j]
+            depth = (a[2] + b[2]) * 0.5
+            alpha = 0.20 if self.killed else max(0.18, min(0.98, 0.48 + depth * 0.45 + energy * 0.16))
+            c.create_line(a[0], a[1], b[0], b[1], fill=self._gray(255 * alpha), width=1.15)
 
-        if m_open > 0.28:
-            # Expressive open mouth (talking/excited)
-            mh = int(m_open * 18.0) + 3
-            for rd, bf in self.GLOW_LAYERS:
-                col = _dim_color(rgb, bf)
-                self.c.create_oval(
-                    mx - mw - rd, my - mh - rd,
-                    mx + mw + rd, my + mh + rd,
-                    fill="#05070B" if rd == 0 else "",
-                    outline=col, width=2.4 + rd*0.2
-                )
-            # Cute interior tongue arc
-            tongue_col = _dim_color((255, 120, 160), 0.75)
-            self.c.create_arc(
-                mx - int(mw*0.55), my - 2,
-                mx + int(mw*0.55), my + mh,
-                start=180, extent=180, style="chord",
-                fill=tongue_col, outline=""
-            )
-        else:
-            # Sweet smooth curved smile: ‿
-            mh = max(5.0, abs(smile) * 18.0)
-            if smile >= 0:
-                # Downward curve = smile ‿
-                for rd, bf in self.GLOW_LAYERS:
-                    col = _dim_color(rgb, bf)
-                    self.c.create_arc(
-                        mx - mw - rd, my - mh - rd,
-                        mx + mw + rd, my + mh + rd,
-                        start=180, extent=180, style="arc",
-                        outline=col, width=2.8 + rd*0.25
-                    )
-            else:
-                # Upward curve = frown
-                for rd, bf in self.GLOW_LAYERS:
-                    col = _dim_color(rgb, bf)
-                    self.c.create_arc(
-                        mx - mw - rd, my - mh - rd,
-                        mx + mw + rd, my + mh + rd,
-                        start=0, extent=180, style="arc",
-                        outline=col, width=2.8 + rd*0.25
-                    )
+        # Depth-scaled vertex nodes
+        for px, py, z, _, _ in p_verts:
+            nr = 2.6 if z > 0 else 1.5
+            br = 0.22 if self.killed else max(0.32, min(1.0, 0.65 + z * 0.35))
+            c.create_oval(px - nr, py - nr, px + nr, py + nr, fill=self._gray(255 * br), outline="")
 
-    def _draw_sparkle(self, cx: float, cy: float, rgb, size: float):
-        pulse = 0.6 + 0.4 * math.sin(self._sparkle_phase)
-        s     = size * pulse
-        col   = _dim_color(rgb, 0.9)
-        for angle in (0, 90, 45, 135):
-            rad = math.radians(angle)
-            x1  = cx + s * math.cos(rad)
-            y1  = cy + s * math.sin(rad)
-            x2  = cx - s * math.cos(rad)
-            y2  = cy - s * math.sin(rad)
-            self.c.create_line(x1, y1, x2, y2, fill=col, width=1.3)
+        # Counter-rotating inner octahedron crystal
+        o_verts = [self._proj(x, y, z, -self.rot_x * 1.4, -self.rot_y * 1.6, r_core * 0.54) for x, y, z in self._oct_v]
+        ocol = self._gray(255 * (0.14 if self.killed else min(0.9, 0.46 + energy * 0.28)))
+        for i, j in self._oct_e:
+            a, b = o_verts[i], o_verts[j]
+            c.create_line(a[0], a[1], b[0], b[1], fill=ocol, width=1.0)
+
+        # Orbital signal particles
+        for p in self._particles:
+            if not self.killed:
+                p["a"] += p["s"] * (1.8 if (em in (Emotion.SPEAKING, Emotion.LISTENING) or state.speaking) else 1.0)
+            px, py, z, _, _ = self._proj(math.cos(p["a"]), math.sin(p["a"]) * 0.42, math.sin(p["a"]) * 0.9, p["tilt"], self.rot_y * 0.22, r_base * p["r"])
+            pr = 1.8 if z > 0 else 1.0
+            br = 0.10 if self.killed else max(0.14, min(0.85, 0.45 + z * 0.38))
+            c.create_oval(px - pr, py - pr, px + pr, py + pr, fill=self._gray(255 * br), outline="")
+
+        # Inner machined gleaming Stark core
+        inner_r = 14.0 + energy * 5.0 + (0.0 if self.killed else math.sin(self.tick * 0.12) * 1.4)
+        outer_g = self._gray(38 if self.killed else 145)
+        mid_g = self._gray(75 if self.killed else 218)
+        core_g = self._gray(110 if self.killed else 255)
+        c.create_oval(cx - inner_r * 1.45, cy - inner_r * 1.45, cx + inner_r * 1.45, cy + inner_r * 1.45, outline=outer_g, width=1.0)
+        c.create_oval(cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r, fill=mid_g, outline=core_g, width=1.2)
+        hi = inner_r * 0.55
+        c.create_oval(cx - hi - 2, cy - hi - 2, cx + hi - 2, cy + hi - 2, fill=core_g, outline="")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Main App — Clean, Modern & Professional Desktop Interface
+# Main App — Strict Monochrome OLED v7.1 Windows Companion
 # ─────────────────────────────────────────────────────────────────────────────
 class PaiGenApp:
-    DEFAULT_W, DEFAULT_H = 820, 780
+    DEFAULT_W, DEFAULT_H = 880, 800
 
-    # Modern Dark Theme Palette
-    BG_WINDOW     = "#080B11"  # Deep obsidian
-    BG_PANEL      = "#0D111A"  # Dark navy panel
-    BG_CARD       = "#111827"  # Card background
-    BG_INPUT      = "#161F30"  # Text input background
-    BORDER_SUBTLE = "#1E293B"  # Subtle slate border
-    BORDER_FOCUS  = "#00E5FF"  # Neon cyan active focus
-    TEXT_PRIMARY  = "#F8FAFC"  # Crisp off-white
-    TEXT_MUTED    = "#94A3B8"  # Slate grey
-    ACCENT_CYAN   = "#00E5FF"  # PaiGen brand cyan
-    COLOR_SUCCESS = "#10B981"  # Active emerald green
-    COLOR_DANGER  = "#EF4444"  # Muted / danger red
+    # Strict OLED Black & White Palette (matches APK v7.1.0)
+    BG_WINDOW     = "#000000"
+    BG_PANEL      = "#080808"
+    BG_CARD       = "#0E0E0E"
+    BG_INPUT      = "#121212"
+    BG_BTN_GHOST  = "#141414"
+    BG_BTN_HOVER  = "#222222"
+    BORDER_SUBTLE = "#242424"
+    BORDER_STRONG = "#404040"
+    TEXT_PRIMARY  = "#FFFFFF"
+    TEXT_SECONDARY = "#B5B5B5"
+    TEXT_MUTED    = "#787878"
 
     def __init__(self, root: tk.Tk):
         self.root = root
-        root.title("PaiGen AI — Autonomous Living Companion")
+        root.title("PaiGen AI — Disciplined Monochrome Companion (v7.1)")
         root.configure(bg=self.BG_WINDOW)
         root.geometry(f"{self.DEFAULT_W}x{self.DEFAULT_H}")
-        root.minsize(680, 640)
+        root.minsize(720, 660)
 
-        # ── 1. Top Header Bar ────────────────────────────────────────────────
-        header = tk.Frame(root, bg=self.BG_PANEL, height=52)
+        self._assets_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+        self._tk_mark = None
+        self._tk_core_bg = None
+        self._tk_vault_bg = None
+        self._killed = False
+        self._drag_last = None
+
+        # Set machined 3D titanium Windows .ico
+        ico_path = os.path.join(self._assets_dir, "paigen_icon.ico")
+        if os.path.isfile(ico_path):
+            try:
+                root.iconbitmap(ico_path)
+            except Exception:
+                pass
+
+        # Load optional monochrome 3D PNG layers (pure Tkinter PhotoImage, zero crash if missing)
+        for attr, fname in (
+            ("_tk_mark", "paigen_icon_mark.png"),
+            ("_tk_core_bg", "paigen_core_3d.png"),
+            ("_tk_vault_bg", "paigen_vault_bg.png"),
+        ):
+            fpath = os.path.join(self._assets_dir, fname)
+            if os.path.isfile(fpath):
+                try:
+                    setattr(self, attr, tk.PhotoImage(file=fpath))
+                except Exception:
+                    pass
+
+        # ── 1. Top Monochrome Header Bar ─────────────────────────────────────
+        header = tk.Frame(root, bg=self.BG_PANEL, height=66)
         header.pack(fill="x", side="top")
         header.pack_propagate(False)
 
-        # Brand & Status Pill
         brand_frame = tk.Frame(header, bg=self.BG_PANEL)
-        brand_frame.pack(side="left", padx=18, pady=10)
+        brand_frame.pack(side="left", padx=16, pady=8)
 
-        brand_lbl = tk.Label(
-            brand_frame, text="PAIGEN AI",
-            bg=self.BG_PANEL, fg=self.ACCENT_CYAN,
+        if self._tk_mark is not None:
+            mark_lbl = tk.Label(
+                brand_frame, image=self._tk_mark, bg="#000000",
+                highlightthickness=1, highlightbackground=self.BORDER_STRONG, bd=0
+            )
+            mark_lbl.pack(side="left", padx=(0, 10))
+
+        title_stack = tk.Frame(brand_frame, bg=self.BG_PANEL)
+        title_stack.pack(side="left")
+        tk.Label(
+            title_stack, text="PaiGen",
+            bg=self.BG_PANEL, fg=self.TEXT_PRIMARY,
             font=("Segoe UI", 12, "bold")
-        )
-        brand_lbl.pack(side="left")
+        ).pack(anchor="w")
+        tk.Label(
+            title_stack, text="Windows Companion · v7.1",
+            bg=self.BG_PANEL, fg=self.TEXT_MUTED,
+            font=("Segoe UI", 8)
+        ).pack(anchor="w")
 
         self.status_pill = tk.Label(
-            brand_frame, text="● Online",
-            bg="#162032", fg="#38BDF8",
-            font=("Segoe UI", 9, "bold"),
-            padx=10, pady=2
+            brand_frame, text="MIC:OFF · CAM:OFF",
+            bg="#121212", fg=self.TEXT_SECONDARY,
+            font=("Segoe UI", 8, "bold"),
+            padx=10, pady=4,
+            highlightthickness=1, highlightbackground=self.BORDER_SUBTLE
         )
         self.status_pill.pack(side="left", padx=(14, 0))
 
-        # Hardware Controls (Camera & Mic Toggles)
+        # Hardware & Privacy Controls
         controls_frame = tk.Frame(header, bg=self.BG_PANEL)
-        controls_frame.pack(side="right", padx=16, pady=8)
+        controls_frame.pack(side="right", padx=16, pady=10)
 
-        self.cam_btn = tk.Button(
-            controls_frame, text="📷 Camera: OFF",
-            bg="#1E293B", fg="#94A3B8",
-            activebackground="#334155", activeforeground="#FFFFFF",
+        btn_cfg = dict(
+            bg=self.BG_BTN_GHOST, fg=self.TEXT_SECONDARY,
+            activebackground=self.BG_BTN_HOVER, activeforeground=self.TEXT_PRIMARY,
             font=("Segoe UI", 9, "bold"), relief="flat", bd=0,
-            padx=12, pady=4, cursor="hand2",
-            command=self._on_toggle_cam
+            padx=12, pady=5, cursor="hand2",
+            highlightthickness=1, highlightbackground=self.BORDER_SUBTLE
         )
-        self.cam_btn.pack(side="left", padx=6)
+        self.cam_btn = tk.Button(controls_frame, text="Cam: OFF (C)", command=self._on_toggle_cam, **btn_cfg)
+        self.cam_btn.pack(side="left", padx=4)
 
-        self.mic_btn = tk.Button(
-            controls_frame, text="🎤 Mic: OFF",
-            bg="#1E293B", fg="#94A3B8",
-            activebackground="#334155", activeforeground="#FFFFFF",
+        self.mic_btn = tk.Button(controls_frame, text="Mic: OFF (M)", command=self._on_toggle_mic, **btn_cfg)
+        self.mic_btn.pack(side="left", padx=4)
+
+        self.mobile_btn = tk.Button(controls_frame, text="Bridge: 8765", command=self._on_click_mobile_hub, **btn_cfg)
+        self.mobile_btn.pack(side="left", padx=4)
+
+        self.kill_btn = tk.Button(
+            controls_frame, text="Kill switch (K)",
+            bg="#FFFFFF", fg="#000000",
+            activebackground="#DDDDDD", activeforeground="#000000",
             font=("Segoe UI", 9, "bold"), relief="flat", bd=0,
-            padx=12, pady=4, cursor="hand2",
-            command=self._on_toggle_mic
+            padx=12, pady=5, cursor="hand2",
+            command=self._on_toggle_kill_switch
         )
-        self.mic_btn.pack(side="left", padx=6)
+        self.kill_btn.pack(side="left", padx=(8, 0))
 
-        self.mobile_btn = tk.Button(
-            controls_frame, text="📱 Mobile: 8765",
-            bg="#0F172A", fg="#38BDF8",
-            activebackground="#1E293B", activeforeground="#FFFFFF",
-            font=("Segoe UI", 9, "bold"), relief="flat", bd=0,
-            padx=12, pady=4, cursor="hand2",
-            command=self._on_click_mobile_hub
-        )
-        self.mobile_btn.pack(side="left", padx=6)
+        tk.Frame(root, bg=self.BORDER_SUBTLE, height=1).pack(fill="x", side="top")
 
-        # 1px border separator below header
-        sep = tk.Frame(root, bg=self.BORDER_SUBTLE, height=1)
-        sep.pack(fill="x", side="top")
-
-        # ── 2. Neon Face Canvas (Living Avatar) ──────────────────────────────
-        canvas_container = tk.Frame(root, bg="#05070B")
+        # ── 2. Multi-Shell Interactive 3D Core Stage ─────────────────────────
+        canvas_container = tk.Frame(root, bg="#000000")
         canvas_container.pack(fill="both", expand=True)
 
-        self.canvas = tk.Canvas(
-            canvas_container, bg="#05070B",
-            highlightthickness=0
-        )
+        self.canvas = tk.Canvas(canvas_container, bg="#000000", highlightthickness=0, cursor="hand2")
         self.canvas.pack(fill="both", expand=True)
 
-        # Responsive center coordinates
         self.cx = self.DEFAULT_W // 2
-        self.cy = 160
-        self.face = NeonFace(self.canvas, self.cx, self.cy, face_r=112)
-        self.canvas.bind("<Configure>", self._on_canvas_resize)
+        self.cy = 185
+        self.face = NeonFace(self.canvas, self.cx, self.cy, face_r=118)
 
-        # ── 3. Bottom Conversation & Interaction Hub ─────────────────────────
+        self.canvas.bind("<Configure>", self._on_canvas_resize)
+        self.canvas.bind("<ButtonPress-1>", self._on_core_press)
+        self.canvas.bind("<B1-Motion>", self._on_core_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._on_core_release)
+
+        # ── 3. Bottom Monochrome Conversation & Control Hub ──────────────────
         bottom_hub = tk.Frame(root, bg=self.BG_PANEL)
         bottom_hub.pack(fill="x", side="bottom")
+        tk.Frame(bottom_hub, bg=self.BORDER_SUBTLE, height=1).pack(fill="x", side="top")
 
-        # 1px border separator above hub
-        hub_sep = tk.Frame(bottom_hub, bg=self.BORDER_SUBTLE, height=1)
-        hub_sep.pack(fill="x", side="top")
-
-        # Conversation Card Container
+        # Chat Box Card
         chat_container = tk.Frame(bottom_hub, bg=self.BG_PANEL)
         chat_container.pack(fill="x", padx=18, pady=(12, 6))
 
-        # Styled Chat History Text Box
         self.chat_text = tk.Text(
-            chat_container, height=6, bg=self.BG_CARD,
+            chat_container, height=7, bg=self.BG_CARD,
             fg=self.TEXT_PRIMARY, font=("Segoe UI", 9),
             relief="flat", bd=0, wrap="word",
-            padx=12, pady=8, state="disabled",
+            padx=14, pady=10, state="disabled",
             highlightthickness=1, highlightbackground=self.BORDER_SUBTLE,
-            highlightcolor=self.BORDER_SUBTLE
+            highlightcolor=self.BORDER_STRONG
         )
         self.chat_text.pack(fill="x")
 
-        # Configure Chat Tags for clean typography
-        self.chat_text.tag_configure("user", foreground="#38BDF8", font=("Segoe UI", 9, "bold"))
-        self.chat_text.tag_configure("assistant", foreground="#F1F5F9", font=("Segoe UI", 9))
-        self.chat_text.tag_configure("system", foreground="#94A3B8", font=("Segoe UI", 8, "italic"))
-        self.chat_text.tag_configure("action", foreground="#A78BFA", font=("Segoe UI", 9, "bold"))
+        self.chat_text.tag_configure("user", foreground="#FFFFFF", font=("Segoe UI", 9, "bold"))
+        self.chat_text.tag_configure("assistant", foreground="#DEDEDE", font=("Segoe UI", 9))
+        self.chat_text.tag_configure("system", foreground="#808080", font=("Segoe UI", 8))
+        self.chat_text.tag_configure("action", foreground="#CFCFCF", font=("Segoe UI", 9, "bold"))
 
-        # Quick Action Chips Row
+        # Quick Action Dock (strict monochrome, zero emojis)
         chips_frame = tk.Frame(bottom_hub, bg=self.BG_PANEL)
         chips_frame.pack(fill="x", padx=18, pady=(4, 8))
 
         quick_chips = [
-            ("👁️ Analyze Screen", "analyze my screen"),
-            ("📸 Take Screenshot", "take screenshot"),
-            ("🌐 Open Browser", "open a new tab"),
-            ("💬 WhatsApp Message", "send message to Rohit saying hello"),
-            ("💤 Sleep / Wake", "toggle_sleep"),
+            ("Pulse", "executive pulse"),
+            ("Analyze screen", "analyze my screen"),
+            ("Screenshot", "take screenshot"),
+            ("Open browser", "open a new tab"),
+            ("Sleep / Wake", "toggle_sleep"),
         ]
-
         for label, cmd in quick_chips:
-            if cmd == "toggle_sleep":
-                cmd_fn = self._toggle_sleep
-            else:
-                cmd_fn = lambda c=cmd: self._quick_action(c)
+            cmd_fn = self._toggle_sleep if cmd == "toggle_sleep" else (lambda c=cmd: self._quick_action(c))
             btn = tk.Button(
-                chips_frame, text=label, bg="#162032", fg="#94A3B8",
-                activebackground="#1E293B", activeforeground="#F8FAFC",
+                chips_frame, text=label,
+                bg=self.BG_BTN_GHOST, fg=self.TEXT_SECONDARY,
+                activebackground=self.BG_BTN_HOVER, activeforeground=self.TEXT_PRIMARY,
                 font=("Segoe UI", 8, "bold"), relief="flat", bd=0,
-                padx=10, pady=3, cursor="hand2", command=cmd_fn
+                padx=12, pady=5, cursor="hand2",
+                highlightthickness=1, highlightbackground=self.BORDER_SUBTLE,
+                command=cmd_fn
             )
             btn.pack(side="left", padx=(0, 6))
 
-        # Input & Execution Bar
+        tk.Label(
+            chips_frame, text="Drag core · Click to pulse",
+            bg=self.BG_PANEL, fg=self.TEXT_MUTED, font=("Segoe UI", 8)
+        ).pack(side="right", padx=(8, 0))
+
+        # Command Input Row
         input_frame = tk.Frame(bottom_hub, bg=self.BG_PANEL)
         input_frame.pack(fill="x", padx=18, pady=(0, 14))
 
         self.entry = tk.Entry(
             input_frame, bg=self.BG_INPUT, fg="#FFFFFF",
-            insertbackground=self.ACCENT_CYAN,
+            insertbackground="#FFFFFF",
             font=("Segoe UI", 10), relief="flat", bd=0,
-            highlightthickness=1, highlightcolor=self.ACCENT_CYAN,
+            highlightthickness=1, highlightcolor="#FFFFFF",
             highlightbackground=self.BORDER_SUBTLE
         )
-        self.entry.pack(side="left", fill="x", expand=True, ipady=7, padx=(0, 10))
+        self.entry.pack(side="left", fill="x", expand=True, ipady=8, padx=(0, 10))
         self.entry.bind("<Return>", self._send)
         self.entry.focus_set()
 
         self.send_btn = tk.Button(
-            input_frame, text="Send", bg="#0284C7", fg="#FFFFFF",
-            activebackground="#0369A1", activeforeground="#FFFFFF",
+            input_frame, text="Send",
+            bg="#FFFFFF", fg="#000000",
+            activebackground="#E0E0E0", activeforeground="#000000",
             font=("Segoe UI", 9, "bold"), relief="flat", bd=0,
-            padx=18, pady=6, cursor="hand2",
+            padx=22, pady=7, cursor="hand2",
             command=lambda: self._send(None)
         )
         self.send_btn.pack(side="left")
 
-        # Global Hotkey Bindings
-        self.root.bind("<c>", lambda e: self._on_toggle_cam())
-        self.root.bind("<C>", lambda e: self._on_toggle_cam())
-        self.root.bind("<m>", lambda e: self._on_toggle_mic())
-        self.root.bind("<M>", lambda e: self._on_toggle_mic())
+        # Keyboard shortcuts (ignored while typing inside input box!)
+        for key, fn in (
+            ("<Alt-c>", self._on_toggle_cam),
+            ("<Alt-m>", self._on_toggle_mic),
+            ("<Alt-k>", self._on_toggle_kill_switch),
+        ):
+            self.root.bind(key, lambda e, f=fn: f())
+        self.root.bind("<Escape>", lambda e: self._engage_kill_switch())
 
-        self._append_chat("PaiGen AI initialized and ready.", tag="system")
+        self._append_chat("PaiGen v7.1 ready. Camera and mic start OFF; zero random sensing or mouse drift.", tag="system")
         self._sync_hw_buttons()
 
         self._start_threads()
@@ -1601,40 +1621,89 @@ class PaiGenApp:
 
     def _on_canvas_resize(self, event):
         self.cx = event.width // 2
-        self.cy = event.height // 2
+        self.cy = max(130, event.height // 2 - 4)
         self.face.cx = self.cx
         self.face.cy = self.cy
+        self.face.r = max(78, min(132, int(min(event.width, event.height) * 0.28)))
+
+    def _on_core_press(self, event):
+        self.face.dragging = True
+        self._drag_last = (event.x, event.y)
+        self.face.trigger_pulse()
+
+    def _on_core_drag(self, event):
+        if not self._drag_last:
+            return
+        dx = event.x - self._drag_last[0]
+        dy = event.y - self._drag_last[1]
+        self._drag_last = (event.x, event.y)
+        self.face.rot_y += dx * 0.015
+        self.face.rot_x += dy * 0.015
+        self.face.vel_y = dx * 0.0032
+        self.face.vel_x = dy * 0.0022
+
+    def _on_core_release(self, _event):
+        self.face.dragging = False
+        self._drag_last = None
 
     def _on_toggle_cam(self):
+        if self._killed:
+            self._append_chat("Kill switch is active. Reset it first before enabling the camera.", tag="system")
+            return
         toggle_camera()
         self._sync_hw_buttons()
 
     def _on_toggle_mic(self):
+        if self._killed:
+            self._append_chat("Kill switch is active. Reset it first before enabling the microphone.", tag="system")
+            return
         toggle_mic()
         self._sync_hw_buttons()
 
-    def _sync_hw_buttons(self):
-        if state.camera_enabled:
-            self.cam_btn.configure(
-                text="📷 Camera: ON", bg="#064E3B", fg="#6EE7B7",
-                activebackground="#047857"
-            )
-        else:
-            self.cam_btn.configure(
-                text="📷 Camera: OFF (C)", bg="#1E293B", fg="#94A3B8",
-                activebackground="#334155"
-            )
+    def _engage_kill_switch(self):
+        self._killed = True
+        self.face.killed = True
+        state.camera_enabled = False
+        state.mic_enabled = False
+        state.is_listening = False
+        state.speaking = False
+        try:
+            from paigen.disciplined.companion import CompanionService
+            CompanionService().engage_kill_switch("windows_ui_kill_switch")
+        except Exception:
+            pass
+        self._append_chat("Kill switch engaged — camera, mic, and processing cut off.", tag="system")
+        self._sync_hw_buttons()
 
-        if state.mic_enabled:
-            self.mic_btn.configure(
-                text="🎤 Mic: ON", bg="#064E3B", fg="#6EE7B7",
-                activebackground="#047857"
-            )
+    def _on_toggle_kill_switch(self):
+        if not self._killed:
+            self._engage_kill_switch()
         else:
-            self.mic_btn.configure(
-                text="🎤 Mic: MUTED (M)", bg="#1E293B", fg="#94A3B8",
-                activebackground="#334155"
-            )
+            self._killed = False
+            self.face.killed = False
+            try:
+                from paigen.disciplined.companion import CompanionService
+                CompanionService().reset_kill_switch()
+            except Exception:
+                pass
+            self._append_chat("Kill switch reset. Sensors remain OFF until explicitly enabled.", tag="system")
+            self._sync_hw_buttons()
+
+    def _sync_hw_buttons(self):
+        if state.camera_enabled and not self._killed:
+            self.cam_btn.configure(text="Cam: ON", bg="#FFFFFF", fg="#000000", activebackground="#E0E0E0", activeforeground="#000000")
+        else:
+            self.cam_btn.configure(text="Cam: OFF", bg=self.BG_BTN_GHOST, fg=self.TEXT_SECONDARY, activebackground=self.BG_BTN_HOVER, activeforeground=self.TEXT_PRIMARY)
+
+        if state.mic_enabled and not self._killed:
+            self.mic_btn.configure(text="Mic: ON", bg="#FFFFFF", fg="#000000", activebackground="#E0E0E0", activeforeground="#000000")
+        else:
+            self.mic_btn.configure(text="Mic: OFF", bg=self.BG_BTN_GHOST, fg=self.TEXT_SECONDARY, activebackground=self.BG_BTN_HOVER, activeforeground=self.TEXT_PRIMARY)
+
+        if self._killed:
+            self.kill_btn.configure(text="Reset switch", bg="#1A1A1A", fg="#FFFFFF", highlightthickness=1, highlightbackground="#FFFFFF")
+        else:
+            self.kill_btn.configure(text="Kill switch", bg="#FFFFFF", fg="#000000", highlightthickness=0)
 
     def _toggle_sleep(self):
         state.last_interaction = time.time()
@@ -1655,9 +1724,9 @@ class PaiGenApp:
         if tag == "user":
             self.chat_text.insert("end", f"You: {text}\n", "user")
         elif tag == "system":
-            self.chat_text.insert("end", f"◈ {text}\n", "system")
+            self.chat_text.insert("end", f"— {text}\n", "system")
         elif tag == "action":
-            self.chat_text.insert("end", f"⚡ {text}\n", "action")
+            self.chat_text.insert("end", f"> {text}\n", "action")
         else:
             self.chat_text.insert("end", f"PaiGen: {text}\n", "assistant")
         self.chat_text.see("end")
@@ -1673,11 +1742,11 @@ class PaiGenApp:
             _set_emotion(Emotion.SURPRISED)
         else:
             _set_emotion(Emotion.THINKING)
+        self.face.trigger_pulse()
         self._append_chat(text, tag="user")
         chat_q.put(text)
 
     def _on_click_mobile_hub(self):
-        """Launches / displays the mobile gateway URL and opens in browser."""
         import socket
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -1689,9 +1758,7 @@ class PaiGenApp:
             s.close()
 
         url = f"http://{ip}:8765"
-        # Check if gateway is running, else launch background process
         try:
-            import urllib.request
             urllib.request.urlopen(f"{url}/api/telephony/calls", timeout=0.8)
         except Exception:
             try:
@@ -1710,7 +1777,7 @@ class PaiGenApp:
         except Exception:
             pass
 
-        self._append_chat(f"📱 Mobile Hub: {url} (URL copied!). Open this in your phone's browser.", tag="action")
+        self._append_chat(f"Mobile Bridge: {url} (copied)", tag="action")
         try:
             webbrowser.open(url)
         except Exception:
@@ -1724,7 +1791,6 @@ class PaiGenApp:
             threading.Thread(target=fn, daemon=True).start()
 
     def _loop(self):
-        # Process UI message queue
         while not ui_msg_q.empty():
             try:
                 msg = ui_msg_q.get_nowait()
@@ -1739,82 +1805,89 @@ class PaiGenApp:
                         self.chat_text.insert("end", "\n", "assistant")
                     self.chat_text.see("end")
                     self.chat_text.configure(state="disabled")
-                elif msg.startswith("🧑 TRAINER:") or msg.startswith("You:"):
+                elif msg.startswith("TRAINER:") or msg.startswith("You:"):
                     clean = msg.split(":", 1)[1].strip()
                     self._append_chat(clean, tag="user")
-                elif msg.startswith("🔴 PAIGEN:") or msg.startswith("🤖"):
-                    clean = msg.replace("🔴 PAIGEN:", "").replace("🤖", "").strip()
+                elif msg.startswith("PAIGEN:") or msg.startswith("🤖"):
+                    clean = msg.replace("PAIGEN:", "").replace("🤖", "").strip()
                     self._append_chat(clean, tag="assistant")
-                elif msg.startswith("⚡") or msg.startswith("📷") or msg.startswith("🎤"):
-                    self._append_chat(msg, tag="action")
                 else:
                     self._append_chat(msg, tag="system")
             except queue.Empty:
                 break
 
-        # Update Live Status Pill
+        # Update strict monochrome indicator pill
         em = state.emotion
-        if em == Emotion.SLEEPING:
-            self.status_pill.configure(text="● Sleeping (zzz)", bg="#1E293B", fg="#94A3B8")
+        if self._killed:
+            self.status_pill.configure(text="KILLED · ALL OFF", bg="#FFFFFF", fg="#000000", highlightbackground="#FFFFFF")
         elif state.speaking or em == Emotion.SPEAKING:
-            self.status_pill.configure(text="● Speaking", bg="#064E3B", fg="#6EE7B7")
+            self.status_pill.configure(text="SPEAKING", bg="#FFFFFF", fg="#000000", highlightbackground="#FFFFFF")
         elif state.is_listening or em == Emotion.LISTENING:
-            self.status_pill.configure(text="● Listening...", bg="#4C1D95", fg="#DDD6FE")
+            self.status_pill.configure(text="LISTENING", bg="#242424", fg="#FFFFFF", highlightbackground="#FFFFFF")
         elif state.is_analyzing_voice or em == Emotion.THINKING:
-            self.status_pill.configure(text="● Thinking...", bg="#78350F", fg="#FDE68A")
+            self.status_pill.configure(text="PROCESSING", bg="#1E1E1E", fg="#E5E5E5", highlightbackground="#606060")
+        elif em == Emotion.SLEEPING:
+            self.status_pill.configure(text="SLEEPING", bg="#0C0C0C", fg="#787878", highlightbackground="#242424")
         else:
-            self.status_pill.configure(text="● Online", bg="#162032", fg="#38BDF8")
+            mic_txt = "ON" if state.mic_enabled else "OFF"
+            cam_txt = "ON" if state.camera_enabled else "OFF"
+            self.status_pill.configure(text=f"MIC:{mic_txt} · CAM:{cam_txt}", bg="#121212", fg="#B5B5B5", highlightbackground="#2A2A2A")
 
-        # Update Face Lerp & Tick
-        self.face.update_target(
-            state.target_emotion
-            if state.target_emotion != state.emotion
-            else state.emotion
-        )
+        self.face.update_target(state.target_emotion if state.target_emotion != state.emotion else state.emotion)
         self.face.tick_animate()
 
-        # Render Scene
         self.canvas.delete("all")
         self._draw_scene()
-        self.root.after(38, self._loop)   # ~26 fps
+        self.root.after(32, self._loop)  # ~31 fps
 
     def _draw_scene(self):
         c = self.canvas
-        rgb = self.face._cur_rgb
-        em = state.emotion
-
-        # Pure, sleek background canvas with subtle dark radial vibe
         w = self.canvas.winfo_width() or self.DEFAULT_W
-        h = self.canvas.winfo_height() or 340
-        c.create_rectangle(0, 0, w, h, fill="#05070B", outline="")
+        h = self.canvas.winfo_height() or 400
+        cx, cy = self.cx, self.cy
 
-        # PaiGen Animated Neon Face
+        c.create_rectangle(0, 0, w, h, fill="#000000", outline="")
+
+        # Matte architectural 3D background ribs
+        if self._tk_vault_bg is not None:
+            c.create_image(cx, h // 2, image=self._tk_vault_bg)
+
+        # Brushed-aluminum gyroscopic obsidian sphere behind live 3D core
+        if self._tk_core_bg is not None:
+            c.create_image(cx, cy, image=self._tk_core_bg)
+
+        # Signature corner-reticle HUD frame around the stage
+        pad = 18
+        rl = 14
+        rcol = "#525252"
+        c.create_line(pad, pad, pad + rl, pad, fill=rcol, width=1.2)
+        c.create_line(pad, pad, pad, pad + rl, fill=rcol, width=1.2)
+        c.create_line(w - pad, h - pad, w - pad - rl, h - pad, fill=rcol, width=1.2)
+        c.create_line(w - pad, h - pad, w - pad, h - pad - rl, fill=rcol, width=1.2)
+
+        # Top telemetry labels (matches APK core card)
+        deg = (((int(round(self.face.rot_y * 57.3)) % 360) + 360) % 360)
+        c.create_oval(pad + 12, pad + 9, pad + 18, pad + 15, fill="#FFFFFF" if not self._killed else "#555555", outline="")
+        c.create_text(pad + 26, pad + 12, text="J.A.R.V.I.S. 3D Core", anchor="w", fill="#B5B5B5", font=("Segoe UI", 9))
+        right_lbl = "KILLED" if self._killed else f"v7.1 · {deg:03d}°"
+        c.create_text(w - pad - 12, pad + 12, text=right_lbl, anchor="e", fill="#888888", font=("Consolas", 9))
+
+        # Live multi-shell 3D kinetic core
         self.face.draw()
 
-        # Sleeping 'Zzz' particles
-        if em == Emotion.SLEEPING:
-            tick = self.face.tick % 60
-            z_offset = tick * 0.4
-            c.create_text(self.cx - 80, self.cy - 70 - z_offset, text="Z", fill="#818CF8", font=("Segoe UI", 15, "bold"))
-            c.create_text(self.cx - 60, self.cy - 85 - z_offset, text="z", fill="#A5B4FC", font=("Segoe UI", 11, "bold"))
-            c.create_text(self.cx - 42, self.cy - 97 - z_offset, text="z", fill="#C7D2FE", font=("Segoe UI", 8, "bold"))
-
-        # Subtle dynamic perception info below face
-        info_text = ""
-        if state.detected_user_emotion:
-            info_text = f"Perception: seeing you {state.detected_user_emotion}"
+        # Crisp status line below sphere
+        if self._killed:
+            info_text = "Kill switch engaged · All sensors off"
+        elif state.detected_user_emotion:
+            info_text = f"Perception: {state.detected_user_emotion}"
         elif state.vision_description:
-            info_text = f"Perception: {state.vision_description[:75]}..."
+            info_text = f"Perception: {state.vision_description[:72]}"
         elif state.status_line and state.status_line != "PaiGen online":
             info_text = state.status_line
+        else:
+            info_text = "Ready · Male J.A.R.V.I.S. voice · Local-first"
 
-        if info_text:
-            c.create_text(
-                self.cx, h - 20, text=info_text,
-                fill=_dim_color(rgb, 0.45),
-                font=("Segoe UI", 8)
-            )
-
+        c.create_text(cx, h - pad - 12, text=info_text, fill="#A0A0A0", font=("Segoe UI", 9))
 
 # ─────────────────────────────────────────────────────────────────────────────
 def _start_background_render_bridge():
@@ -1854,8 +1927,8 @@ def main():
 
     def _greet():
         time.sleep(1.2)
-        cam_status = "camera is active" if state.camera_enabled else "camera is off (press C to enable)"
-        mic_status = "mic is listening" if state.mic_enabled else "mic is muted (press M to enable)"
+        cam_status = "camera is active" if state.camera_enabled else "camera is off (press Alt+C to enable)"
+        mic_status = "mic is listening" if state.mic_enabled else "mic is off (press Alt+M to enable)"
         greeting = f"Hey! PaiGen is live. {cam_status.capitalize()}; {mic_status}. What's on your mind?"
         speak(greeting)
         _set_emotion(Emotion.HAPPY)
