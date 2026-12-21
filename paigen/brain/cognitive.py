@@ -13,6 +13,7 @@ Features:
 import json
 import logging
 import os
+from pathlib import Path
 import time
 from datetime import datetime
 from typing import Any, AsyncGenerator, Dict, Generator, List, Optional, Tuple, Union
@@ -630,6 +631,9 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
                 profile_md = load_user_profile_md(1150)
                 if profile_md:
                     messages.append({"role": "system", "content": f"[VERIFIED OWNER PROFILE]\n{profile_md}"})
+                phone_hab = Path(__file__).resolve().parents[2] / "config" / "phone_habitat.md"
+                if phone_hab.exists():
+                    messages.append({"role": "system", "content": f"[VERIFIED PHONE HABITAT]\n{phone_hab.read_text(encoding='utf-8').strip()[:1100]}"})
                 owner_ctx = OwnerHub.get_instance().get_context_snapshot()
                 if owner_ctx:
                     messages.append({"role": "system", "content": owner_ctx})

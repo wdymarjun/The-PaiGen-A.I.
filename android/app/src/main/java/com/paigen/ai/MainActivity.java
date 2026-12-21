@@ -898,24 +898,52 @@ public class MainActivity extends Activity {
                     return "{\"ok\":true,\"message\":\"Opening Settings on your phone.\"}";
                 }
 
-                // Fast popular package aliases
+                // Fast exact aliases verified live on Arjun's vivo V29 5G (V2250, Android 15)
                 String pkg = null;
                 if (raw.equals("youtube") || raw.equals("yt")) pkg = "com.google.android.youtube";
                 else if (raw.equals("chrome") || raw.equals("browser")) pkg = "com.android.chrome";
+                else if (raw.equals("brave")) pkg = "com.brave.browser";
                 else if (raw.equals("whatsapp") || raw.equals("wa")) pkg = "com.whatsapp";
                 else if (raw.equals("instagram") || raw.equals("insta") || raw.equals("ig")) pkg = "com.instagram.android";
                 else if (raw.equals("linkedin")) pkg = "com.linkedin.android";
                 else if (raw.equals("x") || raw.equals("twitter")) pkg = "com.twitter.android";
+                else if (raw.equals("discord")) pkg = "com.discord";
+                else if (raw.equals("reddit")) pkg = "com.reddit.frontpage";
+                else if (raw.equals("pinterest")) pkg = "com.pinterest";
+                else if (raw.equals("facebook") || raw.equals("fb")) pkg = "com.facebook.katana";
+                else if (raw.equals("messenger")) pkg = "com.facebook.orca";
+                else if (raw.equals("chatgpt")) pkg = "com.openai.chatgpt";
+                else if (raw.equals("unstop") || raw.equals("dare2compete")) pkg = "com.dare2compete.app";
+                else if (raw.equals("gcmob") || raw.equals("cctv") || raw.equals("cpplus")) pkg = "com.mm.android.direct.g_CMOB_XU";
+                else if (raw.equals("roblox")) pkg = "com.roblox.client";
+                else if (raw.equals("sony") || raw.equals("headphones")) pkg = "com.sony.songpal.mdr";
                 else if (raw.equals("gmail") || raw.equals("mail")) pkg = "com.google.android.gm";
+                else if (raw.equals("docs") || raw.equals("google docs")) pkg = "com.google.android.apps.docs";
+                else if (raw.equals("adobe") || raw.equals("pdf")) pkg = "com.adobe.reader";
                 else if (raw.equals("maps") || raw.equals("google maps")) pkg = "com.google.android.apps.maps";
-                else if (raw.equals("spotify")) pkg = "com.spotify.music";
                 else if (raw.equals("telegram")) pkg = "org.telegram.messenger";
                 else if (raw.equals("photos") || raw.equals("gallery")) pkg = "com.google.android.apps.photos";
                 else if (raw.equals("playstore") || raw.equals("play store")) pkg = "com.android.vending";
                 else if (raw.equals("github")) pkg = "com.github.android";
-                else if (raw.equals("notion")) pkg = "notion.id";
                 else if (raw.equals("netflix")) pkg = "com.netflix.mediaclient";
+                else if (raw.equals("hotstar") || raw.equals("jiohotstar")) pkg = "in.startv.hotstar";
+                else if (raw.equals("prime") || raw.equals("prime video")) pkg = "com.amazon.avod.thirdpartyclient";
+                else if (raw.equals("uber")) pkg = "com.ubercab";
+                else if (raw.equals("ola")) pkg = "com.olacabs.customer";
+                else if (raw.equals("rapido")) pkg = "com.rapido.passenger";
+                else if (raw.equals("train") || raw.equals("where is my train")) pkg = "com.whereismytrain.android";
+                else if (raw.equals("zomato")) pkg = "com.application.zomato";
+                else if (raw.equals("blinkit") || raw.equals("grofers")) pkg = "com.grofers.customerapp";
+                else if (raw.equals("flipkart")) pkg = "com.flipkart.android";
+                else if (raw.equals("amazon")) pkg = "in.amazon.mShop.android.shopping";
+                else if (raw.equals("meesho")) pkg = "com.meesho.supply";
                 else if (raw.equals("calendar")) pkg = "com.google.android.calendar";
+                else if (raw.equals("calculator") || raw.equals("calc")) pkg = "com.vivo.calculator";
+                else if (raw.equals("camera")) pkg = "com.vivo.alphacamera";
+                else if (raw.equals("clock") || raw.equals("alarm")) pkg = "com.android.deskclock";
+                else if (raw.equals("truecaller")) pkg = "com.truecaller";
+                else if (raw.equals("capcut")) pkg = "com.lemon.lvoverseas";
+                else if (raw.equals("jio") || raw.equals("myjio")) pkg = "com.jio.myjio";
 
                 PackageManager pm = getPackageManager();
                 if (pkg != null) {

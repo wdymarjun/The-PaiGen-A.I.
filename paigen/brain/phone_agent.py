@@ -27,8 +27,9 @@ from paigen.brain.muse_flow import MuseFlowEngine, MuseSentinel
 logger = logging.getLogger("PaiGen.Brain.PhoneAgent")
 
 _SENSITIVE_APPS = (
-    "gpay", "phonepe", "paytm", "bhim", "upi", "bank", "sbi", "hdfc",
-    "icici", "axis", "kotak", "cred", "1password", "bitwarden", "authenticator",
+    "gpay", "phonepe", "paytm", "bhim", "upi", "bank", "bankofbaroda", "mconnect",
+    "digilocker", "mirae", "sbi", "hdfc", "icici", "axis", "kotak", "cred",
+    "1password", "bitwarden", "authenticator",
 )
 _BLOCKED_TAP_TOKENS = (
     "pay ", "pay now", "send money", "confirm payment", "place order",

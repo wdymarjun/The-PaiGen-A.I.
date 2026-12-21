@@ -49,7 +49,8 @@ public class PaiGenAccessibilityService extends AccessibilityService {
 
     private static final List<String> SENSITIVE_PKG_TOKENS = Arrays.asList(
         "paisa", "phonepe", "paytm", "bhim", "upi", "sbi", "hdfc", "icici", "axis",
-        "kotak", "bobworld", "canara", "pnb", "cred", "bank", "gpay", "wallet",
+        "kotak", "bobworld", "canara", "pnb", "cred", "bank", "bankofbaroda", "mconnect",
+        "digilocker", "mirae", "gpay", "wallet",
         "1password", "bitwarden", "lastpass", "keepass", "dashlane", "authenticator",
         "authy", "totp"
     );
