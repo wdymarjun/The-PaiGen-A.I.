@@ -673,6 +673,14 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void stopNativeTts() {
+            if (tts != null) {
+                try { tts.stop(); } catch (Exception ignored) {}
+            }
+            notifySpeaking(false);
+        }
+
+        @JavascriptInterface
         public String getTtsVoiceInfo() {
             return selectedTtsVoiceName + " (male_match=" + selectedTtsIsMaleMatch + ", rate=1.22, pitch=" + (selectedTtsIsMaleMatch ? "0.92" : "0.78") + ")";
         }

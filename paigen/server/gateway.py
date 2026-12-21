@@ -422,35 +422,78 @@ MOBILE_HTML = """<!DOCTYPE html>
       document.getElementById('statusCaption').innerText = "Connected to Arjun's Workstation";
     }
 
-    // Speech Synthesis (Streams Neural MALE J.A.R.V.I.S. Voice `en-GB-RyanNeural` or crisp male fallback)
+    // Pipelined Clause-Level Streaming TTS (starts speaking first clause immediately while prefetching next!)
+    let _mobTtsGen = 0;
+    let _mobTtsAudio = null;
+    function splitMobClauses(text) {
+      const clean = String(text || '').replace(/[\\*#_`]/g, '').replace(/\\s+/g, ' ').trim();
+      if (!clean) return [];
+      const out = [];
+      let rest = clean;
+      while (rest.length) {
+        const limit = out.length === 0 ? 75 : 170;
+        if (rest.length <= limit) { out.push(rest); break; }
+        let cut = -1;
+        const win = rest.slice(0, limit);
+        const re = out.length === 0 ? /[.!?।,;:—]\\s/g : /[.!?।]\\s/g;
+        let m;
+        while ((m = re.exec(win)) !== null) {
+          if (m.index + 1 >= (out.length === 0 ? 18 : 30)) cut = m.index + 1;
+        }
+        if (cut < 0) {
+          const sp = win.lastIndexOf(' ');
+          cut = sp > 16 ? sp : limit;
+        }
+        out.push(rest.slice(0, cut).trim());
+        rest = rest.slice(cut).trim();
+      }
+      return out.filter(Boolean);
+    }
+
     function speakMobile(text) {
       if (!text) return;
-      const clean = text.replace(/[\\*#_`]/g, '');
-      const audioUrl = '/api/audio/tts?voice=jarvis&text=' + encodeURIComponent(clean);
-      const audio = new Audio(audioUrl);
+      const chunks = splitMobClauses(text);
+      if (!chunks.length) return;
+      const gen = ++_mobTtsGen;
+      if (_mobTtsAudio) { try { _mobTtsAudio.pause(); } catch (e) {} _mobTtsAudio = null; }
       speaking = true;
-      audio.onplay = () => { speaking = true; };
-      audio.onended = () => { speaking = false; };
-      audio.onerror = () => {
-        if ('speechSynthesis' in window) {
-          window.speechSynthesis.cancel();
-          const utt = new SpeechSynthesisUtterance(clean);
-          utt.lang = 'en-GB';
-          utt.rate = 1.22;
-          utt.pitch = 0.92;
-          const vs = window.speechSynthesis.getVoices() || [];
-          const male = vs.find(v => /en/i.test(v.lang) && /(ryan|thomas|daniel|george|guy|mark|david|male)/i.test(v.name) && !/female/i.test(v.name));
-          if (male) utt.voice = male;
-          utt.onstart = () => { speaking = true; };
-          utt.onend = () => { speaking = false; };
-          window.speechSynthesis.speak(utt);
-        } else {
-          speaking = false;
+
+      const cache = new Map();
+      const prefetch = (idx) => {
+        if (idx >= chunks.length || cache.has(idx)) return null;
+        const url = '/api/audio/tts?voice=jarvis&text=' + encodeURIComponent(chunks[idx]);
+        const p = fetch(url).then(r => { if (!r.ok) throw new Error('tts'); return r.blob(); }).then(b => URL.createObjectURL(b));
+        cache.set(idx, p);
+        return p;
+      };
+
+      const playIdx = async (idx) => {
+        if (gen !== _mobTtsGen || idx >= chunks.length) { speaking = false; return; }
+        prefetch(idx);
+        prefetch(idx + 1);
+        try {
+          const objUrl = await cache.get(idx);
+          if (gen !== _mobTtsGen) { URL.revokeObjectURL(objUrl); return; }
+          const a = new Audio(objUrl);
+          _mobTtsAudio = a;
+          a.onended = () => { URL.revokeObjectURL(objUrl); playIdx(idx + 1); };
+          a.onerror = () => { URL.revokeObjectURL(objUrl); playIdx(idx + 1); };
+          await a.play();
+        } catch (e) {
+          if ('speechSynthesis' in window && gen === _mobTtsGen) {
+            const utt = new SpeechSynthesisUtterance(chunks.slice(idx).join(' '));
+            utt.lang = 'en-GB'; utt.rate = 1.22; utt.pitch = 0.92;
+            const vs = window.speechSynthesis.getVoices() || [];
+            const male = vs.find(v => /en/i.test(v.lang) && /(ryan|thomas|daniel|george|guy|mark|david|male)/i.test(v.name) && !/female/i.test(v.name));
+            if (male) utt.voice = male;
+            utt.onend = () => { speaking = false; };
+            window.speechSynthesis.speak(utt);
+          } else {
+            speaking = false;
+          }
         }
       };
-      audio.play().catch(() => {
-        audio.onerror();
-      });
+      playIdx(0);
     }
 
     // ─── 3. Communication & Actions ──────────────────────────────────────────
@@ -644,26 +687,52 @@ async def handle_telephony_calls(request: web.Request) -> web.Response:
     return web.json_response(calls)
 
 
-async def handle_tts(request: web.Request) -> web.Response:
-    """Streams synthesized neural MALE J.A.R.V.I.S. MP3 audio for mobile phone playback."""
+async def handle_tts(request: web.Request) -> web.StreamResponse:
+    """Streams synthesized neural MALE J.A.R.V.I.S. MP3 frames live (first byte ~250-450ms)."""
     text = request.query.get("text", "")
     if not text:
         return web.Response(status=400, text="Missing text parameter")
     voice = request.query.get("voice") or None
     rate = request.query.get("rate") or None
     pitch = request.query.get("pitch") or None
-    from paigen.senses.voice_engine import VoiceEngine
+    from paigen.senses.voice_engine import VoiceEngine, EDGE_TTS_OK
     engine = VoiceEngine.get_instance()
+    selected = engine.select_voice(text, voice_override=voice)
+    headers = {
+        "Content-Type": "audio/mpeg",
+        "Cache-Control": "no-store",
+        "X-PaiGen-Voice": selected,
+        "X-PaiGen-Voice-Style": "jarvis-male-fast-en",
+    }
+
+    # Instant RAM cache hit (<2ms)
+    cached = engine.get_cached_mp3(text, voice=voice, rate=rate, pitch=pitch)
+    if cached:
+        return web.Response(body=cached, content_type="audio/mpeg", headers=headers)
+
+    # Live chunked streaming directly from Edge TTS (starts playing before sentence finishes!)
+    if EDGE_TTS_OK:
+        stream_resp = web.StreamResponse(status=200, headers=headers)
+        started = False
+        try:
+            async for chunk in engine.stream_edge_mp3(text, voice=voice, rate=rate, pitch=pitch):
+                if not started:
+                    await stream_resp.prepare(request)
+                    started = True
+                await stream_resp.write(chunk)
+            if started:
+                await stream_resp.write_eof()
+                return stream_resp
+        except Exception:
+            if started:
+                return stream_resp
+
+    # Offline male SAPI5 fallback
     loop = asyncio.get_event_loop()
     mp3_data = await loop.run_in_executor(None, lambda: engine.synthesize_mp3_bytes(text, voice=voice, rate=rate, pitch=pitch))
     if not mp3_data:
         return web.Response(status=500, text="TTS synthesis unavailable")
-    selected = engine.select_voice(text, voice_override=voice)
-    return web.Response(
-        body=mp3_data,
-        content_type="audio/mpeg",
-        headers={"X-PaiGen-Voice": selected, "X-PaiGen-Voice-Style": "jarvis-male-fast-en"},
-    )
+    return web.Response(body=mp3_data, content_type="audio/mpeg", headers=headers)
 
 
 async def handle_audio_devices(request: web.Request) -> web.Response:

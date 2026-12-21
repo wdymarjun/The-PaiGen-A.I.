@@ -917,6 +917,8 @@
 
     // ─── 3. Audio Voice (Fast Fluent Male J.A.R.V.I.S. English) & Speech Recognition ───
     let _activeTtsAudio = null;
+    let _ttsStreamGen = 0;
+
     function pickJarvisMaleBrowserVoice(lang) {
       if (!('speechSynthesis' in window)) return null;
       const voices = speechSynthesis.getVoices() || [];
@@ -929,8 +931,8 @@
         if (!wantHi && !l.startsWith('en')) continue;
         let s = 0;
         if (!wantHi && l.includes('gb')) s += 35;
-        if (/(ryan|thomas|daniel|george|oliver|arthur|alfie|guy|mark|david|male|rjs|gbd|madhur|prabhat)/i.test(n) && !/female/i.test(n)) s += 60;
-        if (/(female|serena|kate|amy|emma|salli|zira|hazel|samantha|neerja|swara)/i.test(n)) s -= 80;
+        if (/(ryan|thomas|daniel|george|oliver|arthur|alfie|guy|mark|david|male|rjs|gbd|gbb|fis|iom|tpd|madhur|prabhat|hid|hie)/i.test(n) && !/female/i.test(n)) s += 90;
+        if (/(female|serena|kate|amy|emma|salli|zira|hazel|samantha|neerja|swara|gba|gbc|gbg|sfg|tpf|iol|hia|hic)/i.test(n)) s -= 140;
         if (s > bestScore) { bestScore = s; best = v; }
       }
       return best;
@@ -946,8 +948,8 @@
         speechSynthesis.cancel();
         const u = new SpeechSynthesisUtterance(text);
         u.lang = targetLang === 'hi' ? 'hi-IN' : 'en-GB';
-        u.rate = 1.22;  // Fast, fluent J.A.R.V.I.S. pace
-        u.pitch = 0.92; // Deeper confident male tone
+        u.rate = 1.22;
+        u.pitch = 0.92;
         const mv = pickJarvisMaleBrowserVoice(targetLang);
         if (mv) u.voice = mv;
         u.onstart = () => { isSpeaking = true; };
@@ -956,37 +958,97 @@
       }
     }
 
+    function stopSpeechQueue() {
+      _ttsStreamGen++;
+      if (_activeTtsAudio) {
+        try { _activeTtsAudio.pause(); } catch (e) {}
+        _activeTtsAudio = null;
+      }
+      if (hasNative && PaiGenNative.stopNativeTts) {
+        try { PaiGenNative.stopNativeTts(); } catch (e) {}
+      }
+      if ('speechSynthesis' in window) {
+        try { speechSynthesis.cancel(); } catch (e) {}
+      }
+      isSpeaking = false;
+    }
+
+    // Split text so chunk #1 is super short (~40-75 chars) -> voice starts IMMEDIATELY!
+    function splitSpeechClauses(clean) {
+      const txt = String(clean || '').replace(/\s+/g, ' ').trim();
+      if (!txt) return [];
+      const out = [];
+      let rest = txt;
+      while (rest.length) {
+        const limit = out.length === 0 ? 70 : 165;
+        if (rest.length <= limit) { out.push(rest); break; }
+        let cut = -1;
+        const win = rest.slice(0, limit);
+        const re = out.length === 0 ? /[.!?।,;:—]\s/g : /[.!?।]\s/g;
+        let m;
+        while ((m = re.exec(win)) !== null) {
+          if (m.index + 1 >= (out.length === 0 ? 16 : 28)) cut = m.index + 1;
+        }
+        if (cut < 0) {
+          const sp = win.lastIndexOf(' ');
+          cut = sp > 16 ? sp : limit;
+        }
+        out.push(rest.slice(0, cut).trim());
+        rest = rest.slice(cut).trim();
+      }
+      return out.filter(Boolean);
+    }
+
     function speakOut(text, lang, b64Audio) {
       if (!text) return;
+      stopSpeechQueue();
+      const gen = _ttsStreamGen;
       const clean = String(text).replace(/```[\s\S]*?```/g, '').replace(/[*#_`~>]+/g, ' ').replace(/https?:\/\/\S+/g, '').trim();
       const hasDeva = /[\u0900-\u097F]/.test(clean);
       const targetLang = (lang === 'hi' && hasDeva) ? 'hi' : (PREF_LANG === 'hi' && hasDeva ? 'hi' : 'en');
-      // Always prefer real server-side neural MALE J.A.R.V.I.S. MP3 (en-GB-RyanNeural +18% / hi-IN-MadhurNeural)
+      const vParam = targetLang === 'hi' ? 'hi' : 'jarvis';
+
+      // Fast pipelined streaming queue: chunk 1 starts in ~300-500ms while chunk 2 prefetches in parallel!
       if (clean && SERVER_URL && SERVER_URL.startsWith('http')) {
-        try {
-          if (_activeTtsAudio) { _activeTtsAudio.pause(); _activeTtsAudio = null; }
-          const vParam = targetLang === 'hi' ? 'hi' : 'jarvis';
-          const a = new Audio(SERVER_URL.replace(/\/$/, '') + '/api/audio/tts?voice=' + vParam + '&text=' + encodeURIComponent(clean.slice(0, 700)));
-          _activeTtsAudio = a;
-          let fellBack = false;
-          const fallback = () => {
-            if (fellBack) return;
-            fellBack = true;
-            isSpeaking = false;
-            if (b64Audio && hasNative) { PaiGenNative.playAudioBase64(b64Audio); return; }
-            speakNativeOrBrowser(clean, targetLang);
+        const chunks = splitSpeechClauses(clean.slice(0, 900));
+        if (chunks.length) {
+          const prefetched = new Map();
+          const prefetchIdx = (i) => {
+            if (i >= chunks.length || prefetched.has(i)) return;
+            const url = SERVER_URL.replace(/\/$/, '') + '/api/audio/tts?voice=' + vParam + '&text=' + encodeURIComponent(chunks[i]);
+            const p = fetch(url).then(r => {
+              if (!r.ok) throw new Error('HTTP ' + r.status);
+              return r.blob();
+            }).then(b => URL.createObjectURL(b));
+            prefetched.set(i, p);
           };
-          a.onplay = () => {
-            isSpeaking = true;
-            const lbl = document.getElementById('voiceInfoLabel');
-            if (lbl) lbl.innerText = 'Voice: ' + (vParam === 'hi' ? 'hi-IN-MadhurNeural (Male)' : 'en-GB-RyanNeural (+18%, Male)');
+
+          const playIdx = async (i) => {
+            if (gen !== _ttsStreamGen || i >= chunks.length) { isSpeaking = false; return; }
+            prefetchIdx(i);
+            prefetchIdx(i + 1);
+            try {
+              const objUrl = await prefetched.get(i);
+              if (gen !== _ttsStreamGen) { URL.revokeObjectURL(objUrl); return; }
+              const a = new Audio(objUrl);
+              _activeTtsAudio = a;
+              a.onplay = () => {
+                isSpeaking = true;
+                const lbl = document.getElementById('voiceInfoLabel');
+                if (lbl) lbl.innerText = 'Voice: ' + (vParam === 'hi' ? 'hi-IN-MadhurNeural (Male)' : 'en-GB-RyanNeural (+18%, Streaming Male)');
+              };
+              a.onended = () => { URL.revokeObjectURL(objUrl); playIdx(i + 1); };
+              a.onerror = () => { URL.revokeObjectURL(objUrl); playIdx(i + 1); };
+              await a.play();
+            } catch (e) {
+              if (gen !== _ttsStreamGen) return;
+              if (i === 0 && b64Audio && hasNative) { PaiGenNative.playAudioBase64(b64Audio); return; }
+              speakNativeOrBrowser(chunks.slice(i).join(' '), targetLang);
+            }
           };
-          a.onended = () => { isSpeaking = false; };
-          a.onerror = fallback;
-          const p = a.play();
-          if (p && p.catch) p.catch(fallback);
+          playIdx(0);
           return;
-        } catch (e) {}
+        }
       }
       if (b64Audio && hasNative) {
         PaiGenNative.playAudioBase64(b64Audio);
@@ -1074,7 +1136,8 @@
     }
 
     async function sendMainQuery(query) {
-      document.getElementById('coreStatus').innerText = 'Routing via Render Parent Bridge...';
+      stopSpeechQueue();
+      document.getElementById('coreStatus').innerText = 'Thinking & preparing instant voice...';
       const targetSel = document.getElementById('cfgChatTarget');
       const target = targetSel ? targetSel.value : 'auto';
       try {
@@ -1085,16 +1148,17 @@
         });
         const data = await res.json();
         const reply = data.reply || data.message || 'Done.';
+        const hasHi = /[\u0900-\u097F]/.test(reply);
+        // Kick off streaming speech FIRST (same frame) before DOM layout so audio arrives instantly!
+        speakOut(reply, hasHi ? 'hi' : 'en', null);
         addChatMsg('mainChatBox', reply, 'ai');
         if (data.job_id) {
           pollJobUntilDone(data.job_id);
         }
-        const hasHi = /[\u0900-\u097F]/.test(reply);
-        speakOut(reply, hasHi ? 'hi' : 'en', null);
       } catch (e) {
         addChatMsg('mainChatBox', 'Render/PC Bridge unreachable — check URL & Token in MIND tab.', 'sys');
       } finally {
-        document.getElementById('coreStatus').innerText = 'Ready • Hindi-First & British Voice Active';
+        document.getElementById('coreStatus').innerText = 'Ready • Fast Male J.A.R.V.I.S. Voice Active';
       }
     }
 

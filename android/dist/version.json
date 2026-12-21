@@ -1,7 +1,7 @@
 {
     "apk_size":  78935,
-    "apk_sha256":  "0aedb1871ba0111ae7772d2b15346a5da89f3cdf43e25b27a76d50f2327282b7",
-    "bundle_sha256":  "69d3e369478b7867a26104acab45b7f4fb1ec6c317b6ddc6550f943d4eb813e9",
-    "version_code":  20,
-    "version_name":  "6.2.0"
+    "apk_sha256":  "200f748b7f7b96ec7514d7338d6cf5660f1edcb3ad0ea45b30b1f4fd5f24d642",
+    "bundle_sha256":  "b3fec5a0dab66e664c37ddf4099fbb5ee21e7db40b25e78719e774821cfdb94b",
+    "version_code":  21,
+    "version_name":  "6.3.0"
 }

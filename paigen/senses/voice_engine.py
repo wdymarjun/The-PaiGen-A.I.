@@ -88,8 +88,8 @@ def is_devanagari(text: str) -> bool:
     return any("\u0900" <= ch <= "\u097F" for ch in text)
 
 
-def _run_edge_tts_sync(text: str, voice: str, rate: str, pitch: str) -> bytes:
-    """Runs async edge-tts Communicate cleanly in a dedicated event loop."""
+def _run_edge_tts_sync(text: str, voice: str, rate: str, pitch: str, timeout: float = 10.0) -> bytes:
+    """Runs async edge-tts Communicate cleanly in a dedicated event loop with fast timeout."""
     async def _collect() -> bytes:
         comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
         buf = bytearray()
@@ -100,7 +100,7 @@ def _run_edge_tts_sync(text: str, voice: str, rate: str, pitch: str) -> bytes:
                     buf.extend(data)
         return bytes(buf)
 
-    return asyncio.run(_collect())
+    return asyncio.run(asyncio.wait_for(_collect(), timeout=timeout))
 
 
 class VoiceEngine:
@@ -115,6 +115,8 @@ class VoiceEngine:
         self._sapi_engine = None
         self._audio_cache: "OrderedDict[str, bytes]" = OrderedDict()
         self._cache_lock = threading.Lock()
+        self._inflight: Dict[str, threading.Event] = {}
+        self._interrupt_event = threading.Event()
         self._voice_mode = os.getenv("PAIGEN_VOICE_MODE", "auto").strip().lower()
         self.en_voice = DEFAULT_EN_VOICE
         self.hi_voice = DEFAULT_HI_VOICE
@@ -180,6 +182,90 @@ class VoiceEngine:
             return ov
         return self.hi_voice if is_devanagari(text) else self.en_voice
 
+    def interrupt(self) -> None:
+        """Stops currently playing audio and signals streaming playback to yield immediately."""
+        self._interrupt_event.set()
+        if self._mixer_initialized:
+            try:
+                pygame.mixer.music.stop()
+            except Exception:
+                pass
+
+    def clear_interrupt(self) -> None:
+        self._interrupt_event.clear()
+
+    def get_cached_mp3(
+        self,
+        text: str,
+        voice: Optional[str] = None,
+        rate: Optional[str] = None,
+        pitch: Optional[str] = None,
+    ) -> Optional[bytes]:
+        clean = clean_text_for_speech(text)
+        if not clean:
+            return None
+        target_voice = self.select_voice(clean, voice_override=voice)
+        cache_key = f"{target_voice}|{(rate or self.rate).strip()}|{(pitch or self.pitch).strip()}|{clean}"
+        with self._cache_lock:
+            cached = self._audio_cache.get(cache_key)
+            if cached is not None:
+                self._audio_cache.move_to_end(cache_key)
+            return cached
+
+    async def stream_edge_mp3(
+        self,
+        text: str,
+        voice: Optional[str] = None,
+        rate: Optional[str] = None,
+        pitch: Optional[str] = None,
+    ):
+        """
+        Async generator yielding raw MP3 frames live as Edge TTS generates them
+        so HTTP endpoints (`/api/audio/tts`) begin playing within ~250-450ms.
+        Also populates the RAM LRU cache once complete.
+        """
+        clean = clean_text_for_speech(text)
+        if not clean or not EDGE_TTS_OK:
+            return
+        target_voice = self.select_voice(clean, voice_override=voice)
+        target_rate = (rate or self.rate).strip()
+        target_pitch = (pitch or self.pitch).strip()
+        cache_key = f"{target_voice}|{target_rate}|{target_pitch}|{clean}"
+
+        with self._cache_lock:
+            cached = self._audio_cache.get(cache_key)
+            if cached is not None:
+                self._audio_cache.move_to_end(cache_key)
+                yield cached
+                return
+
+        candidates = [target_voice]
+        if not is_devanagari(clean):
+            for alt in ("en-GB-ThomasNeural", "en-US-GuyNeural"):
+                if alt not in candidates:
+                    candidates.append(alt)
+
+        for cand in candidates:
+            buf = bytearray()
+            try:
+                comm = edge_tts.Communicate(text=clean, voice=cand, rate=target_rate, pitch=target_pitch)
+                async for chunk in comm.stream():
+                    if chunk.get("type") == "audio":
+                        data = chunk.get("data")
+                        if data:
+                            buf.extend(data)
+                            yield data
+                if buf:
+                    with self._cache_lock:
+                        self._audio_cache[cache_key] = bytes(buf)
+                        if len(self._audio_cache) > 128:
+                            self._audio_cache.popitem(last=False)
+                    return
+            except Exception as e:
+                logger.warning(f"stream_edge_mp3 ({cand}) failed: {e}")
+                if buf:
+                    return
+
     def synthesize_mp3_bytes(
         self,
         text: str,
@@ -188,8 +274,8 @@ class VoiceEngine:
         pitch: Optional[str] = None,
     ) -> Optional[bytes]:
         """
-        Synthesizes speech into an in-memory MP3 buffer (LRU cached) using
-        male British J.A.R.V.I.S. neural voice (`en-GB-RyanNeural`, fast `+18%`).
+        Synthesizes speech into an in-memory MP3 buffer with inflight deduplication
+        so simultaneous prefetch() + speak() share ONE single Edge TTS call.
         """
         clean = clean_text_for_speech(text)
         if not clean:
@@ -200,51 +286,71 @@ class VoiceEngine:
         target_pitch = (pitch or self.pitch).strip()
         cache_key = f"{target_voice}|{target_rate}|{target_pitch}|{clean}"
 
+        wait_evt: Optional[threading.Event] = None
+        is_owner = False
         with self._cache_lock:
             cached = self._audio_cache.get(cache_key)
             if cached is not None:
                 self._audio_cache.move_to_end(cache_key)
                 return cached
+            existing_evt = self._inflight.get(cache_key)
+            if existing_evt is not None:
+                wait_evt = existing_evt
+            else:
+                wait_evt = threading.Event()
+                self._inflight[cache_key] = wait_evt
+                is_owner = True
+
+        if not is_owner:
+            # Share the inflight synthesis result instead of launching a duplicate WebSocket
+            wait_evt.wait(timeout=22.0)
+            with self._cache_lock:
+                cached = self._audio_cache.get(cache_key)
+                if cached is not None:
+                    self._audio_cache.move_to_end(cache_key)
+                return cached
 
         raw: Optional[bytes] = None
+        try:
+            # 1. Primary: Microsoft Edge Neural MALE Voice (fluent, fast, zero-key)
+            if EDGE_TTS_OK and self._voice_mode != "offline":
+                candidates = [target_voice]
+                if not is_devanagari(clean):
+                    for alt in ("en-GB-ThomasNeural", "en-US-GuyNeural"):
+                        if alt not in candidates:
+                            candidates.append(alt)
+                for cand in candidates:
+                    try:
+                        raw = _run_edge_tts_sync(clean, cand, target_rate, target_pitch)
+                        if raw:
+                            break
+                    except Exception as e:
+                        logger.warning(f"edge-tts ({cand}) synthesis failed: {e}")
 
-        # 1. Primary: Microsoft Edge Neural MALE Voice (fluent, fast, zero-key)
-        if EDGE_TTS_OK and self._voice_mode != "offline":
-            candidates = [target_voice]
-            if not is_devanagari(clean):
-                for alt in ("en-GB-ThomasNeural", "en-US-GuyNeural"):
-                    if alt not in candidates:
-                        candidates.append(alt)
-            for cand in candidates:
+            # 2. Offline MALE Fallback: Windows SAPI5 (Microsoft David Desktop) -> MP3 bytes
+            if not raw and self._sapi_engine and not is_devanagari(clean):
+                raw = self._synthesize_sapi_mp3_bytes(clean)
+
+            # 3. Last-resort Hindi-only fallback if Devanagari and Edge TTS failed
+            if not raw and GTTS_OK and is_devanagari(clean) and self._voice_mode != "offline":
                 try:
-                    raw = _run_edge_tts_sync(clean, cand, target_rate, target_pitch)
-                    if raw:
-                        break
+                    tts = gTTS(text=clean, lang="hi", tld="co.in")
+                    fp = io.BytesIO()
+                    tts.write_to_fp(fp)
+                    raw = fp.getvalue()
                 except Exception as e:
-                    logger.warning(f"edge-tts ({cand}) synthesis failed: {e}")
+                    logger.debug(f"gTTS Hindi fallback exception: {e}")
 
-        # 2. Offline MALE Fallback: Windows SAPI5 (Microsoft David Desktop) -> MP3 bytes (never female gTTS for English)
-        if not raw and self._sapi_engine and not is_devanagari(clean):
-            raw = self._synthesize_sapi_mp3_bytes(clean)
-
-        # 3. Last-resort Hindi-only fallback if Devanagari and Edge TTS failed
-        if not raw and GTTS_OK and is_devanagari(clean) and self._voice_mode != "offline":
-            try:
-                tts = gTTS(text=clean, lang="hi", tld="co.in")
-                fp = io.BytesIO()
-                tts.write_to_fp(fp)
-                raw = fp.getvalue()
-            except Exception as e:
-                logger.debug(f"gTTS Hindi fallback exception: {e}")
-
-        if raw:
-            with self._cache_lock:
-                self._audio_cache[cache_key] = raw
-                if len(self._audio_cache) > 96:
-                    self._audio_cache.popitem(last=False)
+            if raw:
+                with self._cache_lock:
+                    self._audio_cache[cache_key] = raw
+                    if len(self._audio_cache) > 128:
+                        self._audio_cache.popitem(last=False)
             return raw
-
-        return None
+        finally:
+            with self._cache_lock:
+                self._inflight.pop(cache_key, None)
+            wait_evt.set()
 
     def _synthesize_sapi_mp3_bytes(self, clean: str) -> Optional[bytes]:
         """Renders offline MALE Windows SAPI5 speech to MP3 bytes via bundled ffmpeg."""
@@ -377,14 +483,19 @@ class VoiceEngine:
         return chunks if chunks else [text]
 
     def _play_mp3_bytes(self, mp3_bytes: bytes) -> None:
-        """Plays a raw MP3 buffer through pygame.mixer with A2DP-safe flush."""
+        """Plays a raw MP3 buffer through pygame.mixer with brisk 20ms flush and barge-in support."""
+        if self._interrupt_event.is_set():
+            return
         fp = io.BytesIO(mp3_bytes)
         pygame.mixer.music.load(fp)
         pygame.mixer.music.set_volume(1.0)
         pygame.mixer.music.play()
         while pygame.mixer.music.get_busy():
+            if self._interrupt_event.is_set():
+                pygame.mixer.music.stop()
+                return
             time.sleep(0.01)
-        time.sleep(0.06)
+        time.sleep(0.02)
 
     def speak(
         self,

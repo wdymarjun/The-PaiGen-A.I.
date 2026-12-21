@@ -931,30 +931,68 @@ class handler(BaseHTTPRequestHandler):
                 target_voice = "hi-IN-MadhurNeural"
             else:
                 target_voice = "en-GB-RyanNeural"
+
+            # Fast RAM LRU cache for repeated phrases/greetings (<2ms)
+            global _CLOUD_TTS_CACHE
+            try:
+                _CLOUD_TTS_CACHE
+            except NameError:
+                _CLOUD_TTS_CACHE = {}
+            ck = f"{target_voice}|{rate_ov}|{pitch_ov}|{text[:1000]}"
+            cached_mp3 = _CLOUD_TTS_CACHE.get(ck)
+            if cached_mp3:
+                self._send_bytes(cached_mp3, "audio/mpeg")
+                return
+
             try:
                 import asyncio as _aio
                 import edge_tts as _edge_tts
 
-                async def _synth_edge(v_name: str) -> bytes:
+                # Stream MP3 frames immediately via chunked HTTP response (~250-450ms TTFB!)
+                candidates = [target_voice] if has_deva else [target_voice, "en-GB-ThomasNeural", "en-US-GuyNeural"]
+                headers_sent = False
+                full_buf = bytearray()
+
+                async def _stream_edge(v_name: str) -> bool:
+                    nonlocal headers_sent
                     comm = _edge_tts.Communicate(text=text[:1000], voice=v_name, rate=rate_ov, pitch=pitch_ov)
-                    buf = bytearray()
+                    got_any = False
                     async for chunk in comm.stream():
                         if chunk.get("type") == "audio" and chunk.get("data"):
-                            buf.extend(chunk["data"])
-                    return bytes(buf)
+                            data = chunk["data"]
+                            got_any = True
+                            full_buf.extend(data)
+                            if not headers_sent:
+                                self.send_response(200)
+                                self.send_header("Content-Type", "audio/mpeg")
+                                self.send_header("Transfer-Encoding", "chunked")
+                                self.send_header("Cache-Control", "no-store")
+                                self.send_header("X-PaiGen-Voice", v_name)
+                                self.send_header("Access-Control-Allow-Origin", "*")
+                                self.end_headers()
+                                headers_sent = True
+                            self.wfile.write(f"{len(data):X}\r\n".encode("ascii") + data + b"\r\n")
+                            self.wfile.flush()
+                    return got_any
 
-                mp3 = b""
-                candidates = [target_voice] if has_deva else [target_voice, "en-GB-ThomasNeural", "en-US-GuyNeural"]
+                ok = False
                 for cand in candidates:
                     try:
-                        mp3 = _aio.run(_synth_edge(cand))
-                        if mp3:
-                            target_voice = cand
+                        ok = _aio.run(_stream_edge(cand))
+                        if ok:
                             break
                     except Exception:
+                        if headers_sent:
+                            break
                         continue
-                if mp3:
-                    self._send_bytes(mp3, "audio/mpeg")
+
+                if headers_sent:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                    if full_buf:
+                        if len(_CLOUD_TTS_CACHE) > 96:
+                            _CLOUD_TTS_CACHE.pop(next(iter(_CLOUD_TTS_CACHE)))
+                        _CLOUD_TTS_CACHE[ck] = bytes(full_buf)
                     return
                 self._send_json({"status": "error", "message": "edge-tts returned empty audio"}, status=502)
             except Exception as e:

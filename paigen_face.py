@@ -322,10 +322,23 @@ def speak(text: str):
     tts_q.put(text)
     ui_msg_q.put(f"🤖 {text}")
 
+def flush_tts_queue():
+    """Interrupts stale speech & empties pending TTS chunks when a new AI turn begins."""
+    try:
+        while not tts_q.empty():
+            item = tts_q.get_nowait()
+            tts_q.task_done()
+            if item is None:
+                break
+    except Exception:
+        pass
+    voice_engine.interrupt()
+
 def speak_chunk(text: str):
-    """Queues a streamed sentence for voice playback with parallel prefetch (text already streamed to UI)."""
+    """Queues a streamed clause/sentence for immediate playback with deduplicated prefetch."""
     clean = text.strip()
     if clean:
+        voice_engine.clear_interrupt()
         voice_engine.prefetch(clean)
         tts_q.put(clean)
 
@@ -1023,25 +1036,35 @@ def _brain_worker():
         else:
             text_augmented = text
 
-        # Stream tokens live to typing box while pipelining completed sentences straight to TTS
+        # Stream tokens live to typing box while IMMEDIATELY speaking the very first clause
         import re as _re
+        flush_tts_queue()
         ui_msg_q.put(("__STREAM_START__", ""))
         full_chunks = []
         sent_buf = ""
+        first_chunk_emitted = False
         try:
             for token in brain.query_stream(text_augmented, ctx=telemetry):
                 full_chunks.append(token)
                 ui_msg_q.put(("__STREAM_DELTA__", token))
                 sent_buf += token
                 while True:
-                    m = _re.search(r"([.!?।\n])", sent_buf)
+                    # First chunk flushes aggressively on a clause comma/colon/dash (>=20 chars)
+                    # OR sentence break (>=6 chars) so voice starts while text is still typing!
+                    if not first_chunk_emitted:
+                        m = _re.search(r"([.!?।\n]|[,;:\—\-]\s)", sent_buf)
+                        min_len = 6 if (m and m.group(1).strip() in ".!?।\n") else 20
+                    else:
+                        m = _re.search(r"([.!?।\n])", sent_buf)
+                        min_len = 14
                     if not m:
                         break
                     cut = m.end()
                     chunk = sent_buf[:cut].strip()
                     rest = sent_buf[cut:]
-                    if len(chunk) >= 14:
+                    if len(chunk) >= min_len:
                         speak_chunk(chunk)
+                        first_chunk_emitted = True
                         sent_buf = rest
                     else:
                         break
