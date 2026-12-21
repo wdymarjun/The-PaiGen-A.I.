@@ -67,6 +67,7 @@ public class MainActivity extends Activity {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean pageLoaded = false;
     private Intent pendingCallIntent = null;
+    private boolean pendingVoiceAsk = false;
     private String pendingApkSha = "";
 
     @Override
@@ -125,6 +126,8 @@ public class MainActivity extends Activity {
         } else if ("paigen_voice_ask".equals(act)) {
             if (pageLoaded) {
                 mainHandler.post(() -> webView.evaluateJavascript("window.listenMainQuery && window.listenMainQuery();", null));
+            } else {
+                pendingVoiceAsk = true;
             }
         } else if ("paigen_open_pc".equals(act)) {
             if (pageLoaded) {
@@ -320,6 +323,10 @@ public class MainActivity extends Activity {
                 if (pendingCallIntent != null) {
                     handleIncomingIntent(pendingCallIntent);
                     pendingCallIntent = null;
+                }
+                if (pendingVoiceAsk) {
+                    pendingVoiceAsk = false;
+                    mainHandler.postDelayed(() -> webView.evaluateJavascript("window.listenMainQuery && window.listenMainQuery();", null), 300L);
                 }
             }
         });
@@ -1443,6 +1450,22 @@ public class MainActivity extends Activity {
                 return "{\"ok\":false,\"need_a11y\":true,\"message\":\"PaiGen AI Operator is OFF in Android Accessibility. Tap Accessibility to enable it once so I can control LinkedIn, Gemini, and WhatsApp live.\"}";
             }
             return svc.startWorkflowJson(jsonSpec);
+        }
+
+        @JavascriptInterface
+        public String phoneOperatorRunLiveCommand(String command) {
+            PaiGenAccessibilityService svc = PaiGenAccessibilityService.getInstance();
+            if (svc == null) {
+                return "{\"ok\":false,\"need_a11y\":true,\"message\":\"PaiGen AI Operator is OFF in Android Accessibility. Tap Accessibility to enable it once so I can analyze and hover over live screens.\"}";
+            }
+            try {
+                JSONObject spec = new JSONObject();
+                spec.put("type", "live_hover_command");
+                spec.put("command", command == null ? "" : command);
+                return svc.startWorkflowJson(spec.toString());
+            } catch (Exception e) {
+                return "{\"ok\":false,\"message\":\"Could not start live hover command.\"}";
+            }
         }
 
         @JavascriptInterface

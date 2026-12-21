@@ -43,6 +43,7 @@ import java.io.InputStream;
 import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -52,21 +53,19 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * PaiGen AI v7.4 Verified Cross-App Accessibility Agent (Zero-Hallucination Engine).
+ * PaiGen AI v7.5 Live Hover Screen-Analyzing Command Agent (Zero-Hallucination Engine).
  *
- * Key upgrades over v7.3:
- * 1. Continuous Throttled UI Tree Cache (updates on window/content events — zero redundant walks;
- *    Privacy Shield apps are NEVER cached or indexed).
- * 2. Strict Post-Action State Verification (`verifyStateChanged`): checks UI hash, package, or
- *    target text after every tap/type/scroll and triggers deterministic fallbacks instead of
- *    ever reporting a fake success.
- * 3. Resource-ID + Label + Clickable-Ancestor Triple Matcher + Silent Runtime Skill Graph Cache.
- * 4. Native Cross-App Pipelines (run in Java so fullscreen apps NEVER freeze them):
- *    - `pinterest_to_wallpaper`: Pinterest deep-link search -> largest pin image -> native Download
- *       -> poll MediaStore for new file -> System Wallpaper crop/apply preview -> honest report!
- *    - `whatsapp_precision`: WhatsApp search -> contact disambiguation check -> verified draft
- *       text injection -> verify Send button visible -> PAUSE at Send for 1-tap approval!
- *    - `linkedin_read_post` / `linkedin_comment_draft` / `gemini_image` with state verification!
+ * Key upgrades over v7.4:
+ * 1. Real Live Hover Analyze Mode (replaces random idle bouncing!): shows monochrome floating
+ *    HUD pill (`[LIVE] <pkg> · <N> controls`) with 1-tap `ASK` (voice/command over any app) and
+ *    `STOP` — Privacy Shield apps show `[SHIELD]` and are NEVER cached, hovered, or indexed.
+ * 2. Monochrome `TargetBoxOverlayView` reticle: draws crisp machined white corner brackets +
+ *    label pill directly over the exact candidate node being inspected or locked onto.
+ * 3. Native Closed-Loop `live_hover_command` workflow:
+ *    Observe -> Parse Intent -> Score Visible Candidates -> Hover-Inspect Top 2-3 Nodes ->
+ *    HITL Safety Gate -> Lock Reticle & Act -> Strict Post-Action UI-Hash Verify -> Honest Report.
+ * 4. Retains all v7.4 verified cross-app pipelines (`pinterest_to_wallpaper`, `whatsapp_precision`,
+ *    `linkedin_read_post`, `linkedin_comment_draft`, `gemini_image`, `social_message`).
  */
 public class PaiGenAccessibilityService extends AccessibilityService {
     private static volatile PaiGenAccessibilityService sInstance = null;
@@ -95,16 +94,22 @@ public class PaiGenAccessibilityService extends AccessibilityService {
         "send otp", "submit payment"
     );
 
+    private static final List<String> CONFIRM_BEFORE_TAP_TOKENS = Arrays.asList(
+        "send", "post", "publish", "delete", "remove", "pay", "checkout", "buy now"
+    );
+
     private WindowManager wm;
     private HoverCursorView cursorView;
     private WindowManager.LayoutParams cursorParams;
+    private TargetBoxOverlayView targetBoxView;
+    private boolean targetBoxAttached = false;
     private LinearLayout hudPill;
     private TextView hudText;
     private WindowManager.LayoutParams hudParams;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile boolean cursorAttached = false;
     private volatile boolean hudAttached = false;
-    private volatile boolean ambientHoverActive = false;
+    private volatile boolean liveHoverMode = false;
     private final AtomicBoolean workflowCancel = new AtomicBoolean(false);
     private volatile boolean workflowRunning = false;
     private volatile float curX = 540f;
@@ -112,30 +117,56 @@ public class PaiGenAccessibilityService extends AccessibilityService {
     private int screenW = 1260;
     private int screenH = 2800;
 
-    private final Runnable ambientHoverTick = new Runnable() {
+    private final Runnable liveAnalyzeTick = new Runnable() {
         @Override
         public void run() {
-            if (!ambientHoverActive || sInstance == null) return;
-            try {
-                AccessibilityNodeInfo root = getRootInActiveWindow();
-                if (root != null && !isSensitivePackage(safePkg(root))) {
-                    List<Rect> targets = new ArrayList<>();
-                    collectClickableBounds(root, targets, 18);
-                    root.recycle();
-                    if (!targets.isEmpty()) {
-                        Rect r = targets.get((int) (Math.random() * targets.size()));
-                        glideCursorTo(r.exactCenterX(), r.exactCenterY(), 680L, null);
-                        mainHandler.postDelayed(this, 1350L);
-                        return;
+            if (!liveHoverMode || sInstance == null) return;
+            if (!workflowRunning) {
+                try {
+                    AccessibilityNodeInfo root = getRootInActiveWindow();
+                    if (root != null) {
+                        String pkg = safePkg(root);
+                        if (isSensitivePackage(pkg)) {
+                            root.recycle();
+                            hideTargetBox();
+                            showHud("[SHIELD] Protected app");
+                        } else {
+                            List<String> t = new ArrayList<>();
+                            List<String> b = new ArrayList<>();
+                            collectScreenContent(root, t, b, 22);
+                            root.recycle();
+                            sCachedPkg = pkg;
+                            sCachedTexts = t;
+                            sCachedButtons = b;
+                            sCachedUiHash = (pkg + "|" + t.toString() + "|" + b.toString()).hashCode();
+                            showHud("[LIVE] " + shortPkgName(pkg) + " \u00b7 " + b.size() + " btns");
+                        }
                     }
-                }
-            } catch (Exception ignored) {}
-            float tx = screenW * (0.20f + (float) Math.random() * 0.60f);
-            float ty = screenH * (0.22f + (float) Math.random() * 0.56f);
-            glideCursorTo(tx, ty, 720L, null);
-            mainHandler.postDelayed(this, 1400L);
+                } catch (Exception ignored) {}
+            }
+            mainHandler.postDelayed(this, 650L);
         }
     };
+
+    private static String shortPkgName(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return "screen";
+        String low = pkg.toLowerCase(Locale.ROOT);
+        if (low.contains("whatsapp")) return "WhatsApp";
+        if (low.contains("linkedin")) return "LinkedIn";
+        if (low.contains("pinterest")) return "Pinterest";
+        if (low.contains("instagram")) return "Instagram";
+        if (low.contains("youtube")) return "YouTube";
+        if (low.contains("telegram")) return "Telegram";
+        if (low.contains("chrome")) return "Chrome";
+        if (low.contains("bard") || low.contains("gemini")) return "Gemini";
+        if (low.contains("chatgpt")) return "ChatGPT";
+        if (low.contains("gallery")) return "Gallery";
+        if (low.contains("paigen")) return "PaiGen";
+        if (low.contains("launcher")) return "Home";
+        int dot = pkg.lastIndexOf('.');
+        String tail = dot >= 0 && dot + 1 < pkg.length() ? pkg.substring(dot + 1) : pkg;
+        return tail.length() > 14 ? tail.substring(0, 14) : tail;
+    }
 
     public static PaiGenAccessibilityService getInstance() { return sInstance; }
     public static boolean isServiceEnabled() { return sInstance != null; }
@@ -222,6 +253,7 @@ public class PaiGenAccessibilityService extends AccessibilityService {
     public void onDestroy() {
         stopWorkflow();
         setAmbientHover(false);
+        removeTargetBoxOverlay();
         removeCursorOverlay();
         hideHud();
         sInstance = null;
@@ -312,6 +344,56 @@ public class PaiGenAccessibilityService extends AccessibilityService {
         } catch (Exception ignored) {}
     }
 
+    private void ensureTargetBoxOverlay() {
+        if (targetBoxAttached || wm == null) return;
+        try {
+            targetBoxView = new TargetBoxOverlayView(this);
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1
+                    ? WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                    : WindowManager.LayoutParams.TYPE_SYSTEM_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+            );
+            lp.gravity = Gravity.TOP | Gravity.START;
+            wm.addView(targetBoxView, lp);
+            targetBoxAttached = true;
+        } catch (Exception ignored) {}
+    }
+
+    private void showTargetBox(Rect rect, String label, boolean locked) {
+        if (rect == null || rect.isEmpty()) return;
+        final Rect copy = new Rect(rect);
+        final String lbl = label == null ? "" : (label.length() > 30 ? label.substring(0, 30) : label);
+        mainHandler.post(() -> {
+            ensureTargetBoxOverlay();
+            if (targetBoxView != null) {
+                targetBoxView.setTarget(copy, lbl, locked);
+            }
+        });
+    }
+
+    private void hideTargetBox() {
+        mainHandler.post(() -> {
+            if (targetBoxView != null) targetBoxView.clearTarget();
+        });
+    }
+
+    private void removeTargetBoxOverlay() {
+        mainHandler.post(() -> {
+            if (targetBoxAttached && wm != null && targetBoxView != null) {
+                try { wm.removeView(targetBoxView); } catch (Exception ignored) {}
+            }
+            targetBoxAttached = false;
+            targetBoxView = null;
+        });
+    }
+
     private void removeCursorOverlay() {
         mainHandler.post(() -> {
             if (cursorAttached && wm != null && cursorView != null) {
@@ -322,6 +404,15 @@ public class PaiGenAccessibilityService extends AccessibilityService {
         });
     }
 
+    private void launchVoiceAskOverlay() {
+        try {
+            Intent i = new Intent(this, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            i.putExtra("action", "paigen_voice_ask");
+            startActivity(i);
+        } catch (Exception ignored) {}
+    }
+
     private void showHud(String text) {
         mainHandler.post(() -> {
             if (wm == null) return;
@@ -330,19 +421,38 @@ public class PaiGenAccessibilityService extends AccessibilityService {
                     hudPill = new LinearLayout(this);
                     hudPill.setOrientation(LinearLayout.HORIZONTAL);
                     hudPill.setGravity(Gravity.CENTER_VERTICAL);
-                    hudPill.setPadding(dp(14), dp(9), dp(10), dp(9));
+                    hudPill.setPadding(dp(14), dp(8), dp(8), dp(8));
                     GradientDrawable bg = new GradientDrawable();
-                    bg.setColor(Color.argb(240, 6, 6, 6));
+                    bg.setColor(Color.argb(244, 4, 4, 4));
                     bg.setCornerRadius(dp(24));
-                    bg.setStroke(dp(1), Color.argb(160, 255, 255, 255));
+                    bg.setStroke(dp(1), Color.argb(180, 255, 255, 255));
                     hudPill.setBackground(bg);
 
                     hudText = new TextView(this);
                     hudText.setTextColor(Color.WHITE);
-                    hudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                    hudText.setMaxWidth(dp(250));
+                    hudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    hudText.setMaxWidth(dp(210));
                     hudText.setSingleLine(true);
                     hudPill.addView(hudText);
+
+                    TextView askBtn = new TextView(this);
+                    askBtn.setText("ASK");
+                    askBtn.setTextColor(Color.WHITE);
+                    askBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+                    askBtn.setPadding(dp(9), dp(4), dp(9), dp(4));
+                    GradientDrawable abg = new GradientDrawable();
+                    abg.setColor(Color.argb(255, 28, 28, 28));
+                    abg.setCornerRadius(dp(14));
+                    abg.setStroke(dp(1), Color.argb(140, 255, 255, 255));
+                    askBtn.setBackground(abg);
+                    LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    );
+                    alp.leftMargin = dp(8);
+                    askBtn.setLayoutParams(alp);
+                    askBtn.setOnClickListener(v -> launchVoiceAskOverlay());
+                    hudPill.addView(askBtn);
 
                     TextView stopBtn = new TextView(this);
                     stopBtn.setText("STOP");
@@ -357,9 +467,13 @@ public class PaiGenAccessibilityService extends AccessibilityService {
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     );
-                    lp.leftMargin = dp(10);
+                    lp.leftMargin = dp(6);
                     stopBtn.setLayoutParams(lp);
-                    stopBtn.setOnClickListener(v -> stopWorkflow());
+                    stopBtn.setOnClickListener(v -> {
+                        liveHoverMode = false;
+                        mainHandler.removeCallbacks(liveAnalyzeTick);
+                        stopWorkflow();
+                    });
                     hudPill.addView(stopBtn);
 
                     hudParams = new WindowManager.LayoutParams(
@@ -427,9 +541,9 @@ public class PaiGenAccessibilityService extends AccessibilityService {
                 public void onAnimationEnd(Animator animation) {
                     cursorView.pulse();
                     if (onArrived != null) onArrived.run();
-                    if (!ambientHoverActive && !workflowRunning) {
+                    if (!workflowRunning) {
                         mainHandler.postDelayed(() -> {
-                            if (!ambientHoverActive && !workflowRunning && cursorView != null) {
+                            if (!workflowRunning && cursorView != null) {
                                 cursorView.setVisibility(View.INVISIBLE);
                             }
                         }, 800L);
@@ -441,25 +555,37 @@ public class PaiGenAccessibilityService extends AccessibilityService {
     }
 
     public String setAmbientHover(boolean enable) {
-        ambientHoverActive = enable;
-        mainHandler.removeCallbacks(ambientHoverTick);
+        liveHoverMode = enable;
+        mainHandler.removeCallbacks(liveAnalyzeTick);
         if (enable) {
             updateScreenMetrics();
-            mainHandler.post(this::ensureCursorOverlay);
-            mainHandler.postDelayed(ambientHoverTick, 120L);
-            return "{\"ok\":true,\"message\":\"Phone hover cursor is ACTIVE.\"}";
+            mainHandler.post(() -> {
+                ensureCursorOverlay();
+                ensureTargetBoxOverlay();
+            });
+            showHud("[LIVE] Analyzing screen...");
+            mainHandler.postDelayed(liveAnalyzeTick, 180L);
+            return "{\"ok\":true,\"message\":\"Live Hover Analyze Mode is ON. Zero random bouncing — I am reading the active screen now. Tap ASK on the top pill to give a command over any app.\"}";
         }
+        hideTargetBox();
         mainHandler.post(() -> {
             if (cursorView != null) cursorView.setVisibility(View.INVISIBLE);
+            if (!workflowRunning) hideHud();
         });
-        return "{\"ok\":true,\"message\":\"Phone hover cursor stopped.\"}";
+        return "{\"ok\":true,\"message\":\"Live Hover Analyze Mode stopped.\"}";
     }
 
     // ── Native Verified Cross-App Workflow Runner ─────────────────────────────
     public void stopWorkflow() {
         workflowCancel.set(true);
         workflowRunning = false;
-        mainHandler.postDelayed(this::hideHud, 180L);
+        hideTargetBox();
+        mainHandler.post(() -> {
+            if (cursorView != null) cursorView.setVisibility(View.INVISIBLE);
+        });
+        if (!liveHoverMode) {
+            mainHandler.postDelayed(this::hideHud, 180L);
+        }
     }
 
     public String startWorkflowJson(String jsonSpec) {
@@ -473,7 +599,9 @@ public class PaiGenAccessibilityService extends AccessibilityService {
 
             new Thread(() -> {
                 try {
-                    if ("pinterest_to_wallpaper".equals(type)) {
+                    if ("live_hover_command".equals(type)) {
+                        runLiveHoverCommand(spec.optString("command", ""));
+                    } else if ("pinterest_to_wallpaper".equals(type)) {
                         runPinterestToWallpaper(spec.optString("topic", ""));
                     } else if ("whatsapp_precision".equals(type)) {
                         runWhatsAppPrecision(spec.optString("recipient", ""), spec.optString("message", ""));
@@ -491,7 +619,7 @@ public class PaiGenAccessibilityService extends AccessibilityService {
                             runSocialMessageWorkflow(plat, spec.optString("recipient", ""), spec.optString("message", ""));
                         }
                     } else {
-                        showHud("Unknown workflow: " + type);
+                        runLiveHoverCommand(type + " " + spec.optString("command", ""));
                     }
                 } catch (Exception e) {
                     String err = "Workflow stopped: " + e.getMessage();
@@ -499,11 +627,15 @@ public class PaiGenAccessibilityService extends AccessibilityService {
                     sLastWorkflowResult = err;
                 } finally {
                     workflowRunning = false;
-                    mainHandler.postDelayed(this::hideHud, 4800L);
+                    mainHandler.postDelayed(() -> {
+                        hideTargetBox();
+                        if (cursorView != null) cursorView.setVisibility(View.INVISIBLE);
+                        if (!liveHoverMode) hideHud();
+                    }, 3600L);
                 }
             }, "paigen-verified-op").start();
 
-            return "{\"ok\":true,\"message\":\"Live verified workflow started (" + type + "). Watch the monochrome HUD pill at the top of your screen.\"}";
+            return "{\"ok\":true,\"message\":\"Live hover command started (" + type + "). Watch the white corner-reticle and HUD pill on your screen.\"}";
         } catch (Exception e) {
             return "{\"ok\":false,\"message\":\"Invalid workflow spec.\"}";
         }
@@ -604,6 +736,7 @@ public class PaiGenAccessibilityService extends AccessibilityService {
                         root.recycle();
 
                         CountDownLatch latch = new CountDownLatch(1);
+                        showTargetBox(b, matchedLabel, true);
                         glideCursorTo(tx, ty, 300L, () -> {
                             try {
                                 if (!dispatchTapGesture(tx, ty)) {
@@ -617,6 +750,7 @@ public class PaiGenAccessibilityService extends AccessibilityService {
                             }
                         });
                         latch.await(1300L, TimeUnit.MILLISECONDS);
+                        mainHandler.postDelayed(this::hideTargetBox, 450L);
 
                         if (!verifyChange) return true;
                         if (waitForUiChange(beforeHash, 1400L)) return true;
@@ -676,6 +810,7 @@ public class PaiGenAccessibilityService extends AccessibilityService {
 
             final AtomicBoolean okRef = new AtomicBoolean(false);
             CountDownLatch latch = new CountDownLatch(1);
+            showTargetBox(b, "INPUT", true);
             glideCursorTo(b.exactCenterX(), b.exactCenterY(), 260L, () -> {
                 try {
                     inp.performAction(AccessibilityNodeInfo.ACTION_CLICK);
@@ -723,6 +858,320 @@ public class PaiGenAccessibilityService extends AccessibilityService {
             back.putExtra("operator_result", summary);
             startActivity(back);
         } catch (Exception ignored) {}
+    }
+
+    // ── PRIORITY WORKFLOW 0: Real Live Hover Screen-Analyzing Command Agent ───
+    private static class CandidateNode {
+        final Rect bounds;
+        final String label;
+        final String viewId;
+        final int score;
+        final boolean clickable;
+        final boolean editable;
+
+        CandidateNode(Rect bounds, String label, String viewId, int score, boolean clickable, boolean editable) {
+            this.bounds = new Rect(bounds);
+            this.label = label;
+            this.viewId = viewId == null ? "" : viewId;
+            this.score = score;
+            this.clickable = clickable;
+            this.editable = editable;
+        }
+    }
+
+    private static boolean requiresConfirmBeforeTap(String label) {
+        String low = (label == null ? "" : label).trim().toLowerCase(Locale.ROOT);
+        for (String tok : CONFIRM_BEFORE_TAP_TOKENS) {
+            if (low.equals(tok) || low.startsWith(tok + " ") || low.endsWith(" " + tok)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void collectScoredCandidates(
+            AccessibilityNodeInfo node,
+            String needle,
+            String[] tokens,
+            boolean inspectMode,
+            List<CandidateNode> out,
+            int maxScan
+    ) {
+        if (node == null || out.size() >= maxScan) return;
+        if (node.isVisibleToUser() && !node.isPassword()) {
+            String rawT = node.getText() != null ? node.getText().toString().trim() : "";
+            String rawD = node.getContentDescription() != null ? node.getContentDescription().toString().trim() : "";
+            String chosen = !rawT.isEmpty() ? rawT : rawD;
+            String viewId = node.getViewIdResourceName() != null ? node.getViewIdResourceName() : "";
+            Rect r = new Rect();
+            node.getBoundsInScreen(r);
+            boolean validBounds = r.width() >= 28 && r.height() >= 28
+                && r.right > 0 && r.bottom > 0 && r.left < screenW && r.top < screenH;
+
+            if (validBounds && !chosen.isEmpty() && chosen.length() <= 90) {
+                int score = 0;
+                if (inspectMode) {
+                    if (node.isClickable()) score += 45;
+                    if (node.isEditable()) score += 35;
+                    if (chosen.length() <= 32) score += 15;
+                    if (r.top > screenH * 0.06f && r.bottom < screenH * 0.94f) score += 10;
+                } else {
+                    String t = rawT.toLowerCase(Locale.ROOT);
+                    String d = rawD.toLowerCase(Locale.ROOT);
+                    String idLow = viewId.toLowerCase(Locale.ROOT);
+                    if (t.equals(needle) || d.equals(needle)) score = 120;
+                    else if (t.startsWith(needle) || d.startsWith(needle)) score = 90;
+                    else if (t.contains(needle) || d.contains(needle)) score = 68;
+                    else if (!needle.isEmpty() && idLow.contains(needle.replace(" ", "_"))) score = 58;
+                    else if (tokens.length > 0) {
+                        int hits = 0;
+                        String combo = t + " " + d + " " + idLow;
+                        for (String tok : tokens) {
+                            if (tok.length() >= 2 && combo.contains(tok)) hits++;
+                        }
+                        if (hits > 0) score = hits * 24;
+                    }
+                    if (score > 0) {
+                        if (node.isClickable()) score += 20;
+                        if (node.isEditable()) score += 14;
+                        if (chosen.length() <= 36) score += 6;
+                    }
+                }
+                if (score > 0) {
+                    boolean dup = false;
+                    for (CandidateNode ex : out) {
+                        if (Math.abs(ex.bounds.centerX() - r.centerX()) < 24
+                                && Math.abs(ex.bounds.centerY() - r.centerY()) < 24) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        out.add(new CandidateNode(r, chosen, viewId, score, node.isClickable(), node.isEditable()));
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < node.getChildCount() && out.size() < maxScan; i++) {
+            AccessibilityNodeInfo ch = node.getChild(i);
+            if (ch != null) {
+                collectScoredCandidates(ch, needle, tokens, inspectMode, out, maxScan);
+                ch.recycle();
+            }
+        }
+    }
+
+    private void hoverInspectCandidate(CandidateNode c, String hudMsg, boolean locked, long holdMs) {
+        if (workflowCancel.get() || c == null) return;
+        showHud(hudMsg);
+        showTargetBox(c.bounds, (locked ? "LOCK: " : "") + c.label + " \u00b7 " + c.score, locked);
+        CountDownLatch latch = new CountDownLatch(1);
+        glideCursorTo(c.bounds.exactCenterX(), c.bounds.exactCenterY(), locked ? 260L : 290L, latch::countDown);
+        try { latch.await(900L, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        if (holdMs > 0) sleepMs(holdMs);
+    }
+
+    private void runLiveHoverCommand(String rawCommand) {
+        String cmd = rawCommand == null ? "" : rawCommand.trim();
+        if (cmd.isEmpty()) {
+            showHud("Empty command.");
+            sLastWorkflowResult = "Please give a command to run on screen, sir.";
+            return;
+        }
+        String low = cmd.toLowerCase(Locale.ROOT);
+        showHud("[SCAN] Reading screen...");
+
+        // Handle "open <app> and/then <sub-action>" cleanly in one live loop
+        String followUp = cmd;
+        if (low.startsWith("open ") || low.startsWith("launch ")) {
+            int splitIdx = low.indexOf(" and ");
+            if (splitIdx < 0) splitIdx = low.indexOf(" then ");
+            if (splitIdx > 5) {
+                String appPart = cmd.substring(low.startsWith("open ") ? 5 : 7, splitIdx).trim();
+                followUp = cmd.substring(splitIdx + (low.indexOf(" and ") == splitIdx ? 5 : 6)).trim();
+                String pkg = resolvePackage(appPart);
+                showHud("[1/3] Opening " + appPart + "...");
+                if (!pkg.isEmpty()) {
+                    launchUriOrPkg("", pkg);
+                    waitForPackage(pkg, 4500L);
+                    sleepMs(1400L);
+                }
+                if (workflowCancel.get()) return;
+                low = followUp.toLowerCase(Locale.ROOT);
+            }
+        }
+
+        // Global navigation commands
+        if (low.matches("^(?:go\\s+)?(back|home|recents|recent\\s+apps|notifications|quick\\s+settings)$")) {
+            String nav = low.replace("go ", "").trim();
+            showHud("[ACT] " + nav);
+            navigateGlobal(nav);
+            sLastWorkflowResult = "Performed global navigation: " + nav + ".";
+            return;
+        }
+
+        // Scroll commands
+        if (low.matches("^(?:hover\\s+and\\s+)?(?:scroll|swipe)\\s+(up|down|left|right).*$")) {
+            String dir = low.contains("up") ? "up" : low.contains("left") ? "left" : low.contains("right") ? "right" : "down";
+            showHud("[ACT] Scrolling " + dir + "...");
+            int bh = currentUiHash();
+            scrollBlocking(dir);
+            boolean changed = waitForUiChange(bh, 1300L);
+            sLastWorkflowResult = changed
+                ? ("Scrolled " + dir + " (screen content updated).")
+                : ("Dispatched scroll " + dir + ", but visible content reached an edge or did not change.");
+            showHud(sLastWorkflowResult);
+            return;
+        }
+
+        // Privacy Shield check before touching/reading the active window
+        AccessibilityNodeInfo root = null;
+        String activePkg = "";
+        try {
+            root = getRootInActiveWindow();
+            if (root == null) {
+                sLastWorkflowResult = "No accessible screen is active right now.";
+                showHud(sLastWorkflowResult);
+                return;
+            }
+            activePkg = safePkg(root);
+            if (isSensitivePackage(activePkg)) {
+                root.recycle();
+                sLastWorkflowResult = "Privacy Shield blocked inspecting or acting on protected app (" + activePkg + ").";
+                showHud("[SHIELD] Blocked");
+                return;
+            }
+
+            // Explicit analyze / read / scan screen -> visually inspect top 3 interactive nodes & report
+            if (low.matches("^(?:analyze|read|scan|inspect|explain)(?:\\s+(?:my|the|this))?\\s+screen.*$")) {
+                List<CandidateNode> top = new ArrayList<>();
+                collectScoredCandidates(root, "", new String[0], true, top, 24);
+                List<String> texts = new ArrayList<>();
+                List<String> buttons = new ArrayList<>();
+                collectScreenContent(root, texts, buttons, 18);
+                root.recycle();
+                root = null;
+
+                Collections.sort(top, (a, b) -> Integer.compare(b.score, a.score));
+                int inspectCount = Math.min(3, top.size());
+                for (int i = 0; i < inspectCount && !workflowCancel.get(); i++) {
+                    CandidateNode c = top.get(i);
+                    hoverInspectCandidate(c, "[SCAN " + (i + 1) + "/" + inspectCount + "] " + c.label, false, 360L);
+                }
+                hideTargetBox();
+                StringBuilder sb = new StringBuilder("Analyzed ").append(shortPkgName(activePkg))
+                    .append(" (").append(buttons.size()).append(" controls): ");
+                for (int i = 0; i < Math.min(4, texts.size()); i++) {
+                    if (i > 0) sb.append(" | ");
+                    sb.append(texts.get(i));
+                }
+                if (!buttons.isEmpty()) {
+                    sb.append(". Controls: ");
+                    for (int i = 0; i < Math.min(5, buttons.size()); i++) {
+                        if (i > 0) sb.append(", ");
+                        sb.append("[").append(buttons.get(i)).append("]");
+                    }
+                }
+                sLastWorkflowResult = sb.toString();
+                showHud("[DONE] " + shortPkgName(activePkg) + " analyzed");
+                sleepMs(600L);
+                deliverResultToApp(sb.toString());
+                return;
+            }
+
+            // Type command -> highlight input box with reticle & inject text safely
+            if (low.matches("^(?:hover\\s+and\\s+)?(?:type|write|enter)\\s+.+$")) {
+                root.recycle();
+                root = null;
+                String textToType = followUp.replaceFirst("(?i)^(?:hover\\s+and\\s+)?(?:type|write|enter)\\s+", "").trim();
+                showHud("[LOCK] Finding input box...");
+                boolean ok = typeIntoBestInputBlocking(textToType, false);
+                sLastWorkflowResult = ok
+                    ? ("Locked input box and typed '" + textToType + "' (paused before Submit/Send).")
+                    : ("Could not find a non-password text field on " + shortPkgName(activePkg) + ".");
+                showHud(ok ? "[DONE] Text injected" : "[MISS] No input box");
+                return;
+            }
+
+            // Targeted hover -> inspect top candidates -> safety gate -> lock -> act -> verify
+            String target = followUp
+                .replaceFirst("(?i)^(?:hover(?:\\s+over)?|analyze\\s+(?:the\\s+)?screen\\s+and|scan\\s+(?:the\\s+)?screen\\s+and|find(?:\\s+and)?|look\\s+for(?:\\s+and)?)\\s+", "")
+                .replaceFirst("(?i)^(?:and\\s+)?(?:tap|click|press|open|select|hit)\\s+", "")
+                .replaceFirst("(?i)^(?:the\\s+|button\\s+|tab\\s+|icon\\s+)", "")
+                .trim();
+            if (target.isEmpty()) target = followUp.trim();
+            String needle = target.toLowerCase(Locale.ROOT);
+            String[] toks = needle.split("\\s+");
+
+            List<CandidateNode> candidates = new ArrayList<>();
+            collectScoredCandidates(root, needle, toks, false, candidates, 40);
+            root.recycle();
+            root = null;
+
+            if (candidates.isEmpty()) {
+                showHud("[MISS] '" + target + "' not on screen");
+                sLastWorkflowResult = "Analyzed " + shortPkgName(activePkg) + ", but found no control matching '" + target + "'. Try scrolling or giving the exact button label.";
+                return;
+            }
+
+            Collections.sort(candidates, (a, b) -> Integer.compare(b.score, a.score));
+            int previewCount = Math.min(3, candidates.size());
+            // Hover-inspect secondary candidates first so user sees real live analysis
+            for (int i = previewCount - 1; i >= 1 && !workflowCancel.get(); i--) {
+                CandidateNode c = candidates.get(i);
+                hoverInspectCandidate(c, "[CHECK " + (previewCount - i) + "/" + previewCount + "] " + c.label, false, 240L);
+            }
+            if (workflowCancel.get()) return;
+
+            CandidateNode best = candidates.get(0);
+            if (isBlockedTapLabel(best.label)) {
+                hoverInspectCandidate(best, "[BLOCKED] " + best.label, true, 700L);
+                sLastWorkflowResult = "MuseSentinel hard-blocked tapping '" + best.label + "' for your safety.";
+                return;
+            }
+            if (requiresConfirmBeforeTap(best.label) && !low.startsWith("confirm:")) {
+                hoverInspectCandidate(best, "[CONFIRM] Tap " + best.label + " manually", true, 1400L);
+                sLastWorkflowResult = "Locked onto '" + best.label + "' on " + shortPkgName(activePkg) + " and paused for your safety confirmation (I never auto-submit Send/Post/Pay/Delete).";
+                return;
+            }
+
+            int beforeHash = currentUiHash();
+            hoverInspectCandidate(best, "[LOCK] " + best.label, true, 180L);
+            boolean tapped = dispatchTapGesture(best.bounds.exactCenterX(), best.bounds.exactCenterY());
+            boolean changed = tapped && waitForUiChange(beforeHash, 1500L);
+            if (!changed && !workflowCancel.get()) {
+                // Deterministic fallback: ACTION_CLICK on clickable ancestor
+                showHud("[RETRY] " + best.label);
+                try {
+                    AccessibilityNodeInfo r2 = getRootInActiveWindow();
+                    if (r2 != null && !isSensitivePackage(safePkg(r2))) {
+                        BestNode bn = new BestNode();
+                        findBestMatchingNode(r2, best.label.toLowerCase(Locale.ROOT), best.label.toLowerCase(Locale.ROOT).split("\\s+"), bn);
+                        if (bn.node != null) {
+                            AccessibilityNodeInfo anc = findClickableAncestor(bn.node);
+                            if (anc != null) anc.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                        }
+                        r2.recycle();
+                    }
+                } catch (Exception ignored) {}
+                changed = waitForUiChange(beforeHash, 1200L);
+            }
+
+            if (changed) {
+                showHud("[OK] " + best.label + " verified");
+                sLastWorkflowResult = "Hovered, locked '" + best.label + "' (score " + best.score + ") on " + shortPkgName(activePkg) + ", tapped, and verified the screen changed.";
+            } else {
+                showHud("[WARN] Screen unchanged");
+                sLastWorkflowResult = "Locked '" + best.label + "' (score " + best.score + ") on " + shortPkgName(activePkg) + " and tapped + retried ACTION_CLICK, but the screen hash did not change.";
+            }
+        } catch (Exception e) {
+            sLastWorkflowResult = "Live hover command stopped: " + e.getMessage();
+            showHud("[ERR] " + e.getMessage());
+        } finally {
+            if (root != null) {
+                try { root.recycle(); } catch (Exception ignored) {}
+            }
+        }
     }
 
     // ── PRIORITY WORKFLOW 1: Pinterest -> Best Pin -> Download -> MediaStore -> Wallpaper ──
@@ -811,11 +1260,13 @@ public class PaiGenAccessibilityService extends AccessibilityService {
             final float ty = bestRect.exactCenterY();
             int beforeHash = currentUiHash();
             CountDownLatch latch = new CountDownLatch(1);
+            showTargetBox(bestRect, "PIN", true);
             glideCursorTo(tx, ty, 340L, () -> {
                 dispatchTapGesture(tx, ty);
                 latch.countDown();
             });
             latch.await(1200L, TimeUnit.MILLISECONDS);
+            mainHandler.postDelayed(this::hideTargetBox, 420L);
             return waitForUiChange(beforeHash, 2200L);
         } catch (Exception e) {
             return false;
@@ -1456,6 +1907,90 @@ public class PaiGenAccessibilityService extends AccessibilityService {
             canvas.drawCircle(cx, cy, baseR * pulseScale, haloPaint);
             canvas.drawCircle(cx, cy, baseR * 0.68f, ringPaint);
             canvas.drawCircle(cx, cy, baseR * 0.22f, corePaint);
+        }
+    }
+
+    /** Monochrome OLED corner-reticle overlay drawn around the exact UI node being analyzed or locked. */
+    private static class TargetBoxOverlayView extends View {
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint tagBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint tagTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private Rect targetRect = null;
+        private String tagText = "";
+        private boolean locked = false;
+
+        TargetBoxOverlayView(Context ctx) {
+            super(ctx);
+            fillPaint.setStyle(Paint.Style.FILL);
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeCap(Paint.Cap.SQUARE);
+            tagBgPaint.setStyle(Paint.Style.FILL);
+            tagTextPaint.setColor(Color.BLACK);
+            tagTextPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10, ctx.getResources().getDisplayMetrics()));
+            tagTextPaint.setFakeBoldText(true);
+        }
+
+        void setTarget(Rect rect, String label, boolean isLocked) {
+            this.targetRect = rect;
+            this.tagText = label == null ? "" : label;
+            this.locked = isLocked;
+            setVisibility(View.VISIBLE);
+            invalidate();
+        }
+
+        void clearTarget() {
+            this.targetRect = null;
+            this.tagText = "";
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (targetRect == null || targetRect.isEmpty()) return;
+
+            float pad = 6f;
+            float l = Math.max(4f, targetRect.left - pad);
+            float t = Math.max(4f, targetRect.top - pad);
+            float r = Math.min(getWidth() - 4f, targetRect.right + pad);
+            float b = Math.min(getHeight() - 4f, targetRect.bottom + pad);
+            float corner = Math.min(26f, Math.min(r - l, b - t) * 0.32f);
+
+            fillPaint.setColor(locked ? Color.argb(44, 255, 255, 255) : Color.argb(20, 255, 255, 255));
+            canvas.drawRect(l, t, r, b, fillPaint);
+
+            // Subtle full border
+            strokePaint.setColor(locked ? Color.argb(120, 255, 255, 255) : Color.argb(70, 255, 255, 255));
+            strokePaint.setStrokeWidth(2f);
+            canvas.drawRect(l, t, r, b, strokePaint);
+
+            // Bold L-shaped machined corner reticles
+            strokePaint.setColor(locked ? Color.WHITE : Color.argb(215, 255, 255, 255));
+            strokePaint.setStrokeWidth(locked ? 6f : 4f);
+            // Top-left
+            canvas.drawLine(l, t, l + corner, t, strokePaint);
+            canvas.drawLine(l, t, l, t + corner, strokePaint);
+            // Top-right
+            canvas.drawLine(r - corner, t, r, t, strokePaint);
+            canvas.drawLine(r, t, r, t + corner, strokePaint);
+            // Bottom-left
+            canvas.drawLine(l, b, l + corner, b, strokePaint);
+            canvas.drawLine(l, b - corner, l, b, strokePaint);
+            // Bottom-right
+            canvas.drawLine(r - corner, b, r, b, strokePaint);
+            canvas.drawLine(r, b - corner, r, b, strokePaint);
+
+            // Compact monochrome tag above or below reticle
+            if (!tagText.isEmpty()) {
+                float tw = tagTextPaint.measureText(tagText);
+                float th = 34f;
+                float bx = Math.max(8f, Math.min(getWidth() - tw - 28f, l));
+                float by = (t > th + 12f) ? (t - th - 6f) : Math.min(getHeight() - th - 8f, b + 6f);
+                tagBgPaint.setColor(locked ? Color.WHITE : Color.argb(235, 235, 235, 235));
+                canvas.drawRoundRect(bx, by, bx + tw + 20f, by + th, 8f, 8f, tagBgPaint);
+                canvas.drawText(tagText, bx + 10f, by + th - 10f, tagTextPaint);
+            }
         }
     }
 }

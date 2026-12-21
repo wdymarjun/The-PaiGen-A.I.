@@ -1583,18 +1583,18 @@
             </svg>Phone Operator (vivo V29)</span>
           <button class="btn btn-cyan btn-sm" onclick="haptic();openPhoneOperatorSetup()">Accessibility</button>
         </div>
-        <div id="phoneOpStatus" class="subtle-note" style="margin-bottom:10px;">Glowing hover cursor, screen reading,
-          fuzzy tap, scroll and safe typing. Banking and DigiLocker stay blocked.</div>
+        <div id="phoneOpStatus" class="subtle-note" style="margin-bottom:10px;">Live Hover Analyze reads active screens,
+          locks white corner-reticles on targets, verifies actions, and pauses before Send/Post/Pay. Banking &amp; DigiLocker stay blocked.</div>
         <div class="grid-2">
-          <button class="btn btn-ghost btn-sm" id="btnPhoneHover" onclick="haptic();togglePhoneHover()">Start Hover
-            Cursor</button>
-          <button class="btn btn-ghost btn-sm" onclick="haptic();runPhoneOpQuick('read screen')">Read Screen</button>
+          <button class="btn btn-ghost btn-sm" id="btnPhoneHover" onclick="haptic();togglePhoneHover()">Hover Analyze:
+            Off</button>
+          <button class="btn btn-ghost btn-sm" onclick="haptic();runPhoneOpQuick('analyze screen')">Analyze Screen</button>
           <button class="btn btn-ghost btn-sm" onclick="haptic();runPhoneOpQuick('scroll down')">Scroll Down</button>
           <button class="btn btn-ghost btn-sm" onclick="haptic();runPhoneOpQuick('go home')">Go Home</button>
         </div>
         <div style="display:flex;gap:6px;margin-top:10px;">
           <input id="phoneGoalInput" class="txt-input" style="font-size:12px;padding:8px 10px;"
-            placeholder="Goal e.g. open linkedin and draft comment">
+            placeholder="e.g. hover and tap Search / analyze screen">
           <button class="btn btn-cyan btn-sm" onclick="haptic();triggerSmartPhoneGoal()">Run</button>
           <button class="btn btn-ghost btn-sm" onclick="haptic();stopPhoneAgent()">Stop</button>
         </div>
@@ -2718,13 +2718,13 @@
             .replace(/\s+/g, ' ').trim();
           if (!topic) topic = 'minimalist black wallpaper';
           const r = safeCall(() => PaiGenNative.phoneOperatorRunWorkflow(JSON.stringify({ type: 'pinterest_to_wallpaper', topic })));
-          if (r.need_a11y && PaiGenNative.openPhoneAccessibilitySettings) PaiGenNative.openPhoneAccessibilitySettings();
+          if (r.need_a11y && PaiGenNative.openAccessibilitySettings) PaiGenNative.openAccessibilitySettings();
           return { ok: !!r.ok, reply: r.message };
         }
         const gemM = clean.match(/(?:tell|ask|use|open)\s+gemini\s+(?:on\s+my\s+phone\s+)?(?:to\s+)?(?:generate|create|make|draw)\s+(?:an?\s+)?(?:image|pic|picture|photo)(?:\s+of|\s+for)?\s+(.+)$/i);
         if (gemM) {
           const r = safeCall(() => PaiGenNative.phoneOperatorRunWorkflow(JSON.stringify({ type: 'gemini_image', prompt: gemM[1].trim() })));
-          if (r.need_a11y && PaiGenNative.openPhoneAccessibilitySettings) PaiGenNative.openPhoneAccessibilitySettings();
+          if (r.need_a11y && PaiGenNative.openAccessibilitySettings) PaiGenNative.openAccessibilitySettings();
           return { ok: !!r.ok, reply: r.message };
         }
         const liCommentM = clean.match(/(?:comment|draft\s+(?:a\s+)?comment|reply)(?:\s+on)?\s+(?:the\s+|recent\s+|latest\s+)?(?:post\s+(?:by|of)\s+)?([a-z][a-z .]{1,36}?)(?:'s\s+post|\s+on\s+linkedin|\s+saying|\s*$)/i);
@@ -2734,14 +2734,20 @@
           const r = safeCall(() => PaiGenNative.phoneOperatorRunWorkflow(JSON.stringify({
             type: 'linkedin_comment_draft', person, comment: msgM ? msgM[1].trim() : ''
           })));
-          if (r.need_a11y && PaiGenNative.openPhoneAccessibilitySettings) PaiGenNative.openPhoneAccessibilitySettings();
+          if (r.need_a11y && PaiGenNative.openAccessibilitySettings) PaiGenNative.openAccessibilitySettings();
           return { ok: !!r.ok, reply: r.message };
         }
         const liReadM = clean.match(/(?:check|read|summari[sz]e|show|find|get)\s+(?:the\s+)?(?:recent|latest|new)?\s*posts?\s+(?:by|of|from)\s+([a-z][a-z .]{1,36}?)(?:\s+on\s+linkedin|\s+and\s+give|\s+and\s+summari|$)/i);
         if (liReadM || (cLow.includes('linkedin') && /\b(?:recent|latest)\s+post\b/i.test(clean))) {
           const person = liReadM ? liReadM[1].trim() : clean.replace(/^.*(?:by|of|from)\s+/i, '').replace(/\s+on\s+linkedin.*$/i, '').replace(/\s+and\s+.*$/i, '').trim();
           const r = safeCall(() => PaiGenNative.phoneOperatorRunWorkflow(JSON.stringify({ type: 'linkedin_read_post', person })));
-          if (r.need_a11y && PaiGenNative.openPhoneAccessibilitySettings) PaiGenNative.openPhoneAccessibilitySettings();
+          if (r.need_a11y && PaiGenNative.openAccessibilitySettings) PaiGenNative.openAccessibilitySettings();
+          return { ok: !!r.ok, reply: r.message };
+        }
+        // Live Hover Screen-Analyzing Command (reticle inspects top 2-3 candidates -> locks -> acts -> verifies!)
+        if (/^(?:hover(?:\s+and|\s+to)?\s+|analyze(?:\s+(?:the|my|this))?\s+screen(?:\s+and\s+.+)?$|scan(?:\s+(?:the|my|this))?\s+screen(?:\s+and\s+.+)?$|find\s+and\s+(?:tap|click|press)\s+)/i.test(clean)) {
+          const r = safeCall(() => PaiGenNative.phoneOperatorRunWorkflow(JSON.stringify({ type: 'live_hover_command', command: clean })));
+          if (r.need_a11y && PaiGenNative.openAccessibilitySettings) PaiGenNative.openAccessibilitySettings();
           return { ok: !!r.ok, reply: r.message };
         }
       }
@@ -2787,11 +2793,11 @@
       }
 
       // ─── Genuine Android Accessibility Operator (Hover, Read, Tap, Scroll, Type, Nav) ───
-      if (/^(?:start|enable|turn\s+on)\s+(?:phone\s+)?hover(?:\s+cursor)?$/.test(cLow) && PaiGenNative.phoneOperatorHover) {
+      if (/^(?:start|enable|turn\s+on)\s+(?:live\s+)?(?:phone\s+)?hover(?:\s+mode|\s+analyze|\s+cursor)?$/.test(cLow) && PaiGenNative.phoneOperatorHover) {
         const r = safeCall(() => PaiGenNative.phoneOperatorHover(true));
         return { ok: !!r.ok, reply: r.message };
       }
-      if (/^(?:stop|disable|turn\s+off)\s+(?:phone\s+)?hover(?:\s+cursor)?$/.test(cLow) && PaiGenNative.phoneOperatorHover) {
+      if (/^(?:stop|disable|turn\s+off)\s+(?:live\s+)?(?:phone\s+)?hover(?:\s+mode|\s+analyze|\s+cursor)?$/.test(cLow) && PaiGenNative.phoneOperatorHover) {
         const r = safeCall(() => PaiGenNative.phoneOperatorHover(false));
         return { ok: !!r.ok, reply: r.message };
       }
@@ -2929,7 +2935,16 @@
           const data = await resp.json();
           step = data.step || { action: 'done', reason: 'Finished.' };
         } catch (e) {
-          addChatMsg('mainChatBox', 'Local AI planner unreachable; try offline compound steps like `open youtube then scroll down`.', 'sys');
+          if (PaiGenNative.phoneOperatorRunLiveCommand) {
+            try {
+              const fb = JSON.parse(PaiGenNative.phoneOperatorRunLiveCommand(goal));
+              addChatMsg('mainChatBox', '[Offline Live Hover] ' + (fb.message || 'Running on-device screen analysis.'), 'ai');
+              speakOut(fb.ok ? 'Server offline — analyzing screen directly on your phone, sir.' : (fb.message || 'Could not start.'), 'en', null);
+              if (traceEl) traceEl.innerText = fb.ok ? 'Running on-device live hover command.' : 'Live hover unavailable.';
+              return;
+            } catch (_e) {}
+          }
+          addChatMsg('mainChatBox', 'Local AI planner unreachable; try offline commands like `hover and tap Search` or `analyze screen`.', 'sys');
           return;
         }
         if (step.action === 'blocked') {
@@ -4011,8 +4026,8 @@
       if (!el || !hasNative || !PaiGenNative.isPhoneOperatorEnabled) return;
       const on = PaiGenNative.isPhoneOperatorEnabled();
       el.innerText = on
-        ? 'ACTIVE: Glowing hover cursor, screen reading, taps, scrolling & safe typing ready.'
-        : 'OFF: Tap Enable Accessibility -> PaiGen AI Operator (one-time Android toggle).';
+        ? 'ACTIVE: Live Hover Analyze ready (white reticle + ASK/STOP pill, zero random bouncing).'
+        : 'OFF: Tap Accessibility -> PaiGen AI Operator (one-time Android toggle).';
       el.style.color = on ? 'var(--emerald)' : 'var(--muted)';
     }
     function openPhoneOperatorSetup() {
@@ -4028,7 +4043,7 @@
       const r = JSON.parse(PaiGenNative.phoneOperatorHover(phoneHoverOn));
       if (!r.ok) { phoneHoverOn = false; }
       const btn = document.getElementById('btnPhoneHover');
-      if (btn) btn.innerText = phoneHoverOn ? 'Stop Hover Cursor' : 'Start Hover Cursor';
+      if (btn) btn.innerText = phoneHoverOn ? 'Hover Analyze: On' : 'Hover Analyze: Off';
       refreshPhoneOpStatus();
       speakOut(r.message || 'Done.', 'en', null);
     }
