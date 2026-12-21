@@ -130,6 +130,14 @@ public class MainActivity extends Activity {
             if (pageLoaded) {
                 mainHandler.post(() -> webView.evaluateJavascript("window.switchTab && window.switchTab('tab-pc');", null));
             }
+        } else if ("paigen_operator_result".equals(act)) {
+            String res = intent.getStringExtra("operator_result");
+            if (res != null && !res.isEmpty()) {
+                String safe = JSONObject.quote(res);
+                if (pageLoaded) {
+                    mainHandler.post(() -> webView.evaluateJavascript("window.onNativeOperatorResult && window.onNativeOperatorResult(" + safe + ");", null));
+                }
+            }
         }
     }
 
@@ -984,6 +992,7 @@ public class MainActivity extends Activity {
                 else if (raw.equals("facebook") || raw.equals("fb")) pkg = "com.facebook.katana";
                 else if (raw.equals("messenger")) pkg = "com.facebook.orca";
                 else if (raw.equals("chatgpt")) pkg = "com.openai.chatgpt";
+                else if (raw.equals("gemini") || raw.equals("bard")) pkg = "com.google.android.apps.bard";
                 else if (raw.equals("unstop") || raw.equals("dare2compete")) pkg = "com.dare2compete.app";
                 else if (raw.equals("gcmob") || raw.equals("cctv") || raw.equals("cpplus")) pkg = "com.mm.android.direct.g_CMOB_XU";
                 else if (raw.equals("roblox")) pkg = "com.roblox.client";
@@ -1423,6 +1432,27 @@ public class MainActivity extends Activity {
                 return "{\"ok\":false,\"message\":\"Enable Settings -> Accessibility -> PaiGen AI Operator first.\"}";
             }
             return svc.setAmbientHover(enable);
+        }
+
+        @JavascriptInterface
+        public String phoneOperatorRunWorkflow(String jsonSpec) {
+            PaiGenAccessibilityService svc = PaiGenAccessibilityService.getInstance();
+            if (svc == null) {
+                return "{\"ok\":false,\"need_a11y\":true,\"message\":\"PaiGen AI Operator is OFF in Android Accessibility. Tap Accessibility to enable it once so I can control LinkedIn, Gemini, and WhatsApp live.\"}";
+            }
+            return svc.startWorkflowJson(jsonSpec);
+        }
+
+        @JavascriptInterface
+        public String phoneOperatorStopWorkflow() {
+            PaiGenAccessibilityService svc = PaiGenAccessibilityService.getInstance();
+            if (svc != null) svc.stopWorkflow();
+            return "{\"ok\":true,\"message\":\"Stopped live phone operator.\"}";
+        }
+
+        @JavascriptInterface
+        public String phoneOperatorGetLastResult() {
+            return PaiGenAccessibilityService.consumeLastResult();
         }
 
         @JavascriptInterface
