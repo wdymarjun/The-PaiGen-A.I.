@@ -493,7 +493,8 @@
           <select id="cfgBtInput" class="txt-input"></select>
           <label style="font-size:11px;color:var(--muted);">PaiGen Voice Output (Into Call Mic)</label>
           <select id="cfgBtOutput" class="txt-input"></select>
-          <button class="btn btn-cyan btn-sm" onclick="testBtSpeak()">🔊 Test Hindi Voice Into Call Channel</button>
+          <button class="btn btn-cyan btn-sm" onclick="testBtSpeak()">Test J.A.R.V.I.S. Male Voice</button>
+          <div id="voiceInfoLabel" style="font-size:11px;color:var(--muted);">Voice: en-GB-RyanNeural (+18%, -3Hz) • Male English</div>
         </div>
       </div>
 
@@ -957,13 +958,10 @@
 
     function speakOut(text, lang, b64Audio) {
       if (!text) return;
-      const targetLang = lang === 'hi' ? 'hi' : 'en';
-      if (b64Audio && hasNative) {
-        PaiGenNative.playAudioBase64(b64Audio);
-        return;
-      }
-      // Prefer real server-side neural MALE J.A.R.V.I.S. voice (en-GB-RyanNeural +18%)
       const clean = String(text).replace(/```[\s\S]*?```/g, '').replace(/[*#_`~>]+/g, ' ').replace(/https?:\/\/\S+/g, '').trim();
+      const hasDeva = /[\u0900-\u097F]/.test(clean);
+      const targetLang = (lang === 'hi' && hasDeva) ? 'hi' : (PREF_LANG === 'hi' && hasDeva ? 'hi' : 'en');
+      // Always prefer real server-side neural MALE J.A.R.V.I.S. MP3 (en-GB-RyanNeural +18% / hi-IN-MadhurNeural)
       if (clean && SERVER_URL && SERVER_URL.startsWith('http')) {
         try {
           if (_activeTtsAudio) { _activeTtsAudio.pause(); _activeTtsAudio = null; }
@@ -975,15 +973,24 @@
             if (fellBack) return;
             fellBack = true;
             isSpeaking = false;
+            if (b64Audio && hasNative) { PaiGenNative.playAudioBase64(b64Audio); return; }
             speakNativeOrBrowser(clean, targetLang);
           };
-          a.onplay = () => { isSpeaking = true; };
+          a.onplay = () => {
+            isSpeaking = true;
+            const lbl = document.getElementById('voiceInfoLabel');
+            if (lbl) lbl.innerText = 'Voice: ' + (vParam === 'hi' ? 'hi-IN-MadhurNeural (Male)' : 'en-GB-RyanNeural (+18%, Male)');
+          };
           a.onended = () => { isSpeaking = false; };
           a.onerror = fallback;
           const p = a.play();
           if (p && p.catch) p.catch(fallback);
           return;
         } catch (e) {}
+      }
+      if (b64Audio && hasNative) {
+        PaiGenNative.playAudioBase64(b64Audio);
+        return;
       }
       speakNativeOrBrowser(clean || text, targetLang);
     }
@@ -1143,7 +1150,7 @@
         document.getElementById('callTimer').innerText = `${mm}:${ss}`;
       }, 1000);
 
-      let opening = 'नमस्ते, मैं अर्जुन जी का AI असिस्टेंट पाइजेन बोल रहा हूँ। अर्जुन अभी थोड़ा व्यस्त हैं। बताइए, आपकी क्या मदद कर सकता हूँ?';
+      let opening = "Good day. This is PaiGen, Mr. Arjun Singh's executive assistant. He is currently unavailable. Please share your name and the purpose of your call.";
       let audioB64 = '';
       try {
         const res = await fetch(SERVER_URL + '/api/telephony/session/start', {
@@ -1152,7 +1159,7 @@
           body: JSON.stringify({
             caller_id: activeCall.callerId,
             caller_name: activeCall.callerName,
-            preferred_lang: PREF_LANG === 'en' ? 'en' : 'hi'
+            preferred_lang: PREF_LANG === 'hi' ? 'hi' : 'en'
           })
         });
         const json = await res.json();
@@ -1165,7 +1172,7 @@
 
       activeCall.transcript.push({ role: 'paigen', text: opening });
       addChatMsg('callTranscriptBox', opening, 'ai');
-      speakOut(opening, PREF_LANG === 'en' ? 'en' : 'hi', audioB64);
+      speakOut(opening, PREF_LANG === 'hi' ? 'hi' : 'en', audioB64);
     };
 
     function sendCallerSpeechManual() {
@@ -1180,8 +1187,8 @@
       activeCall.transcript.push({ role: 'caller', text: speech });
       addChatMsg('callTranscriptBox', speech, 'caller');
 
-      let reply = 'जी धन्यवाद, मैंने आपकी बात रिकॉर्ड कर ली है। मैं अभी अर्जुन सर को सूचित करता हूँ।';
-      let lang = 'hi';
+      let reply = 'Thank you, I have recorded your message and will inform Mr. Arjun Singh shortly.';
+      let lang = 'en';
       let audioB64 = '';
       let psych = { psych_state: 'CALM_NEUTRAL', triage_tier: 'TIER_3_ROUTINE', behavioral_insight: 'Offline fallback' };
       let callAction = 'LOG_CALLBACK';
@@ -2050,11 +2057,18 @@
 
     async function testBtSpeak() {
       const outId = parseInt(document.getElementById('cfgBtOutput').value, 10);
-      await fetch(SERVER_URL + '/api/audio/bridge/test_speak', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ output_device: isNaN(outId) ? null : outId })
-      });
+      speakOut('Good day, sir. J.A.R.V.I.S. male voice is online and ready.', 'en');
+      const lbl = document.getElementById('voiceInfoLabel');
+      if (lbl && hasNative && PaiGenNative.getTtsVoiceInfo) {
+        lbl.innerText = 'Voice: ' + PaiGenNative.getTtsVoiceInfo();
+      }
+      try {
+        await fetch(SERVER_URL + '/api/audio/bridge/test_speak', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ output_device: isNaN(outId) ? null : outId, text: 'Good day, sir. J.A.R.V.I.S. male voice is online and ready.' })
+        });
+      } catch (e) {}
     }
 
     async function toggleBtAudioBridge() {
@@ -2069,7 +2083,7 @@
           const res = await fetch(SERVER_URL + '/api/audio/bridge/start', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ input_device: inId, output_device: outId, preferred_lang: PREF_LANG === 'en' ? 'en' : 'hi' })
+            body: JSON.stringify({ input_device: inId, output_device: outId, preferred_lang: PREF_LANG === 'hi' ? 'hi' : 'en' })
           });
           const data = await res.json();
           if (data.status === 'error') {

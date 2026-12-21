@@ -923,14 +923,42 @@ class handler(BaseHTTPRequestHandler):
             if not text:
                 self._send_json({"status": "error", "message": "Missing text"}, status=400)
                 return
+            voice_ov = ((qs.get("voice") or [""])[0]).strip().lower()
+            rate_ov = ((qs.get("rate") or [""])[0]).strip() or "+18%"
+            pitch_ov = ((qs.get("pitch") or [""])[0]).strip() or "-3Hz"
+            has_deva = any("\u0900" <= c <= "\u097F" for c in text)
+            if voice_ov in ("hi", "hindi", "madhur") or (has_deva and voice_ov not in ("jarvis", "male", "en", "gb", "ryan")):
+                target_voice = "hi-IN-MadhurNeural"
+            else:
+                target_voice = "en-GB-RyanNeural"
             try:
-                tl = "hi" if any("\u0900" <= c <= "\u097F" for c in text) else "en-GB"
-                tts_url = f"https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl={tl}&q={urllib.parse.quote(text[:200])}"
-                req = urllib.request.Request(tts_url, headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req, timeout=6) as resp:
-                    self._send_bytes(resp.read(), "audio/mpeg")
+                import asyncio as _aio
+                import edge_tts as _edge_tts
+
+                async def _synth_edge(v_name: str) -> bytes:
+                    comm = _edge_tts.Communicate(text=text[:1000], voice=v_name, rate=rate_ov, pitch=pitch_ov)
+                    buf = bytearray()
+                    async for chunk in comm.stream():
+                        if chunk.get("type") == "audio" and chunk.get("data"):
+                            buf.extend(chunk["data"])
+                    return bytes(buf)
+
+                mp3 = b""
+                candidates = [target_voice] if has_deva else [target_voice, "en-GB-ThomasNeural", "en-US-GuyNeural"]
+                for cand in candidates:
+                    try:
+                        mp3 = _aio.run(_synth_edge(cand))
+                        if mp3:
+                            target_voice = cand
+                            break
+                    except Exception:
+                        continue
+                if mp3:
+                    self._send_bytes(mp3, "audio/mpeg")
+                    return
+                self._send_json({"status": "error", "message": "edge-tts returned empty audio"}, status=502)
             except Exception as e:
-                self._send_json({"status": "error", "message": str(e)}, status=500)
+                self._send_json({"status": "error", "message": f"edge-tts failed: {e}"}, status=500)
             return
 
         if path == "/api/app/version":
@@ -1474,7 +1502,7 @@ class handler(BaseHTTPRequestHandler):
                 cloud_sess = _TELEPHONY_BRIDGE.start_call_session(
                     caller_id=str(data.get("caller_id", "Unknown")),
                     caller_name=data.get("caller_name", "Incoming Caller"),
-                    preferred_lang=str(data.get("preferred_lang", "hi")),
+                    preferred_lang=str(data.get("preferred_lang", "en")),
                 )
                 self._send_json({"status": "success", "data": cloud_sess})
             else:
@@ -1482,8 +1510,8 @@ class handler(BaseHTTPRequestHandler):
                     "status": "success",
                     "data": {
                         "call_id": int(time.time()),
-                        "opening_speech": "नमस्ते, मैं अर्जुन सिंह जी का असिस्टेंट पाइजेन बोल रहा हूँ। वे अभी ज़रूरी कार्य में व्यस्त हैं। कृपया अपना नाम और कारण बताएं।",
-                        "language": "hi",
+                        "opening_speech": "Good day. This is PaiGen, Mr. Arjun Singh's executive assistant. He is currently unavailable. Please state your name and the purpose of your call.",
+                        "language": "en",
                     },
                 })
             return

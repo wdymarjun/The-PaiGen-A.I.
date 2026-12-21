@@ -163,14 +163,15 @@ public class MainActivity extends Activity {
     }
 
     private String selectedTtsVoiceName = "default-male-en";
+    private boolean selectedTtsIsMaleMatch = false;
 
     private void applyJarvisMaleVoice(Locale preferredLocale) {
         if (tts == null) return;
         try {
             tts.setLanguage(preferredLocale);
             tts.setSpeechRate(1.22f); // Crisp, fast, fluent J.A.R.V.I.S. cadence
-            tts.setPitch(0.92f);      // Deeper confident male tone
 
+            boolean foundMale = false;
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
                 java.util.Set<android.speech.tts.Voice> voices = tts.getVoices();
                 if (voices != null && !voices.isEmpty()) {
@@ -190,42 +191,53 @@ public class MainActivity extends Activity {
                         // Prefer UK British English (J.A.R.V.I.S.), then US/IN English
                         if (wantCountry.equalsIgnoreCase(v.getLocale().getCountry())) score += 40;
                         else if ("GB".equalsIgnoreCase(v.getLocale().getCountry())) score += 35;
-                        else if ("US".equalsIgnoreCase(v.getLocale().getCountry())) score += 15;
+                        else if ("US".equalsIgnoreCase(v.getLocale().getCountry())) score += 18;
                         else if ("IN".equalsIgnoreCase(v.getLocale().getCountry())) score += 12;
 
-                        // Strong preference for known Google/Android/Samsung MALE voices
-                        if (name.contains("male") && !name.contains("female")) score += 60;
-                        if (name.contains("rjs") || name.contains("gbd") || name.contains("gbb")
+                        // Exact Google Android TTS / Samsung / Microsoft MALE voice identifiers
+                        boolean looksMale = (name.contains("male") && !name.contains("female"))
+                                || name.contains("rjs") || name.contains("gbd") || name.contains("gbb")
+                                || name.contains("fis") || name.contains("iom") || name.contains("tpd")
+                                || name.contains("iob") || name.contains("end") || name.contains("ene")
+                                || name.contains("hid") || name.contains("hie")
                                 || name.contains("ryan") || name.contains("thomas") || name.contains("daniel")
                                 || name.contains("george") || name.contains("oliver") || name.contains("arthur")
                                 || name.contains("alfie") || name.contains("guy") || name.contains("mark")
-                                || name.contains("david") || name.contains("iom") || name.contains("tpd")
-                                || name.contains("prabhat") || name.contains("rishi") || name.contains("madhur")) {
-                            score += 55;
-                        }
-                        // Deprioritize known female tokens
-                        if (name.contains("female") || name.contains("sfg") || name.contains("tpc")
-                                || name.contains("iol") || name.contains("gba") || name.contains("gbc")
+                                || name.contains("david") || name.contains("prabhat") || name.contains("rishi")
+                                || name.contains("madhur");
+
+                        boolean looksFemale = name.contains("female")
+                                || name.contains("gba") || name.contains("gbc") || name.contains("gbg")
+                                || name.contains("sfg") || name.contains("tpf") || name.contains("iol")
+                                || name.contains("ena") || name.contains("enc")
+                                || name.contains("hia") || name.contains("hic") || name.contains("hif") || name.contains("hig")
                                 || name.contains("serena") || name.contains("kate") || name.contains("amy")
-                                || name.contains("emma") || name.contains("salli") || name.contains("neerja")) {
-                            score -= 80;
-                        }
-                        // Prefer higher quality & low latency
+                                || name.contains("emma") || name.contains("salli") || name.contains("neerja")
+                                || name.contains("swara") || name.contains("zira") || name.contains("hazel")
+                                || name.contains("samantha");
+
+                        if (looksMale) score += 90;
+                        if (looksFemale) score -= 140;
+
                         score += v.getQuality() / 100;
                         if (!v.isNetworkConnectionRequired()) score += 5;
 
                         if (score > bestScore) {
                             bestScore = score;
                             best = v;
+                            foundMale = looksMale && !looksFemale;
                         }
                     }
 
                     if (best != null) {
                         tts.setVoice(best);
                         selectedTtsVoiceName = best.getName();
+                        selectedTtsIsMaleMatch = foundMale;
                     }
                 }
             }
+            // If Android device only had a female/unknown voice downloaded, deepen pitch noticeably
+            tts.setPitch(foundMale ? 0.92f : 0.78f);
         } catch (Exception ignored) {
         }
     }
@@ -525,12 +537,19 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getConfigJson() {
             SharedPreferences prefs = getSharedPreferences("paigen_prefs", MODE_PRIVATE);
+            // One-time v6.2 migration: switch legacy "auto"/"hi" default to fast fluent male English ("en")
+            if (!prefs.getBoolean("voice_male_v62_migrated", false)) {
+                prefs.edit()
+                    .putString("preferred_lang", "en")
+                    .putBoolean("voice_male_v62_migrated", true)
+                    .apply();
+            }
             try {
                 JSONObject o = new JSONObject();
                 o.put("server_url", prefs.getString("server_url", "https://paigen-ai-cloud.onrender.com"));
                 o.put("cloud_token", prefs.getString("cloud_token", ""));
                 o.put("auto_ask_calls", prefs.getBoolean("auto_ask_calls", true));
-                o.put("preferred_lang", prefs.getString("preferred_lang", "auto"));
+                o.put("preferred_lang", prefs.getString("preferred_lang", "en"));
                 o.put("busy_mode", prefs.getBoolean("busy_mode", false));
                 o.put("busy_timeout_sec", prefs.getInt("busy_timeout_sec", 8));
                 o.put("forward_number", prefs.getString("forward_number", ""));
@@ -655,7 +674,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String getTtsVoiceInfo() {
-            return selectedTtsVoiceName + " (rate=1.22, pitch=0.92, male=en-GB)";
+            return selectedTtsVoiceName + " (male_match=" + selectedTtsIsMaleMatch + ", rate=1.22, pitch=" + (selectedTtsIsMaleMatch ? "0.92" : "0.78") + ")";
         }
 
         @JavascriptInterface

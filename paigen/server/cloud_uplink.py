@@ -387,7 +387,7 @@ class CloudUplinkWorker:
             return self.telephony.start_call_session(
                 p.get("caller_id", "Unknown"),
                 p.get("caller_name", "Incoming Caller"),
-                p.get("preferred_lang", "hi"),
+                p.get("preferred_lang", "en"),
             )
 
         if ctype == "telephony_converse":
@@ -407,7 +407,7 @@ class CloudUplinkWorker:
                 p.get("output_device"),
                 p.get("caller_id", "Bluetooth Caller"),
                 p.get("caller_name", "Vivo V29 Call"),
-                p.get("preferred_lang", "hi"),
+                p.get("preferred_lang", "en"),
             )
 
         if ctype == "audio_bridge_stop":
