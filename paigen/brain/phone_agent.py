@@ -270,6 +270,30 @@ class MusePhoneAgent:
                 ],
             }
 
+        # 2b. Pinterest -> MediaStore -> Wallpaper cross-app pipeline
+        if "pinterest" in low and any(k in low for k in ("wallpaper", "download", "album", "gallery")):
+            topic = re.sub(
+                r"\b(?:open|search|on|in|from|pinterest|and|download|best|good|the|it|then|set|as|my|wallpaper|gallery|album|photos?|pics?|pictures?|for|about|please|go\s+to|by\s+going\s+to)\b",
+                " ",
+                clean,
+                flags=re.I,
+            )
+            topic = re.sub(r"\s+", " ", topic).strip() or "minimalist black wallpaper"
+            return {
+                "ok": True,
+                "goal": clean,
+                "category": "pinterest_to_wallpaper",
+                "learned_hint": bool(learned),
+                "requires_approval": True,
+                "steps": [
+                    {"step": 1, "action": "search_app", "target": "pinterest", "text": topic, "verify": True, "reason": f"Deep-link Pinterest search for '{topic}'."},
+                    {"step": 2, "action": "tap_text", "target": "largest_pin", "text": "", "verify": True, "reason": "Select highest-area portrait pin image."},
+                    {"step": 3, "action": "tap_text", "target": "Download image", "text": "", "verify": True, "reason": "Trigger native Pinterest image download."},
+                    {"step": 4, "action": "poll_mediastore", "target": "Images", "text": "", "verify": True, "reason": "Verify new non-empty file in MediaStore."},
+                    {"step": 5, "action": "set_wallpaper_preview", "target": "wallpaper_system", "text": "", "verify": True, "reason": "Open System Wallpaper preview for confirmation."},
+                ],
+            }
+
         # 3. Send / reply message on social app (ALWAYS pauses at final Send for HITL approval!)
         msg_cue = any(k in low for k in ("send message", "message ", "text ", "dm ", "reply to ", "respond to "))
         if msg_cue:

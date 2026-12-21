@@ -1,0 +1,11 @@
+{
+  "version": "8.1.0",
+  "dataset_path": "C:\\Users\\mail6\\.gemini\\antigravity\\scratch\\The-PaiGen-A.I\\training\\paigen_v81_phone_skill_dataset.jsonl",
+  "sha256": "b19dfdf341afd769034a0859ae7c88440f0f92b233afae2942b2e3158c2b411b",
+  "skill_graph_apps": 96,
+  "skill_graph_blocked": 4,
+  "new_examples_total": 32,
+  "replay_v8_examples": 80,
+  "total_samples": 112,
+  "rollback_target": "paigen-ai:latest"
+}

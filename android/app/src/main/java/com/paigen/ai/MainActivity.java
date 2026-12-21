@@ -993,6 +993,8 @@ public class MainActivity extends Activity {
                 else if (raw.equals("messenger")) pkg = "com.facebook.orca";
                 else if (raw.equals("chatgpt")) pkg = "com.openai.chatgpt";
                 else if (raw.equals("gemini") || raw.equals("bard")) pkg = "com.google.android.apps.bard";
+                else if (raw.equals("pinterest") || raw.equals("pin")) pkg = "com.pinterest";
+                else if (raw.equals("gallery") || raw.equals("album") || raw.equals("albums")) pkg = "com.vivo.gallery";
                 else if (raw.equals("unstop") || raw.equals("dare2compete")) pkg = "com.dare2compete.app";
                 else if (raw.equals("gcmob") || raw.equals("cctv") || raw.equals("cpplus")) pkg = "com.mm.android.direct.g_CMOB_XU";
                 else if (raw.equals("roblox")) pkg = "com.roblox.client";

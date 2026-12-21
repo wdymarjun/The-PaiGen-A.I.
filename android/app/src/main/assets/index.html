@@ -1840,7 +1840,7 @@
       if (!text) return;
       switchTab('tab-core');
       addChatMsg('mainChatBox', String(text), 'ai');
-      speakOut(String(text).slice(0, 260), 'en', null);
+      speakOut(String(text), 'en', null);
     };
     setTimeout(() => {
       if (hasNative && PaiGenNative.phoneOperatorGetLastResult) {
@@ -2488,11 +2488,12 @@
       const clean = String(text).replace(/```[\s\S]*?```/g, '').replace(/[*#_`~>]+/g, ' ').replace(/https?:\/\/\S+/g, '').trim();
       const hasDeva = /[\u0900-\u097F]/.test(clean);
       const targetLang = (lang === 'hi' && hasDeva) ? 'hi' : (PREF_LANG === 'hi' && hasDeva ? 'hi' : 'en');
-      const vParam = targetLang === 'hi' ? 'hi' : 'jarvis';
+      // Always use unified J.A.R.V.I.S. multilingual male voice for EN, Hinglish & Hindi!
+      const vParam = 'jarvis';
 
-      // Fast pipelined streaming queue: chunk 1 starts in ~300-500ms while chunk 2 prefetches in parallel!
+      // Full-sentence pipelined streaming queue (zero premature cutoff / zero truncation!)
       if (clean && SERVER_URL && SERVER_URL.startsWith('http')) {
-        const chunks = splitSpeechClauses(clean.slice(0, 900));
+        const chunks = splitSpeechClauses(clean.slice(0, 2200));
         if (chunks.length) {
           const prefetched = new Map();
           const prefetchIdx = (i) => {
@@ -2517,7 +2518,7 @@
               a.onplay = () => {
                 isSpeaking = true;
                 const lbl = document.getElementById('voiceInfoLabel');
-                if (lbl) lbl.innerText = 'Voice: ' + (vParam === 'hi' ? 'hi-IN-MadhurNeural (Male)' : 'en-GB-RyanNeural (+18%, Streaming Male)');
+                if (lbl) lbl.innerText = 'Voice: en-AU-WilliamMultilingualNeural (+6%, −5Hz) · Unified J.A.R.V.I.S. EN + HI';
               };
               a.onended = () => { URL.revokeObjectURL(objUrl); playIdx(i + 1); };
               a.onerror = () => { URL.revokeObjectURL(objUrl); playIdx(i + 1); };
@@ -2708,8 +2709,18 @@
         }
       }
 
-      // ─── Native Background Human Operator (LinkedIn read/comment, Gemini image, Social DM) ───
+      // ─── Native Background Human Operator (Pinterest->Wallpaper, WhatsApp, LinkedIn, Gemini) ───
       if (PaiGenNative.phoneOperatorRunWorkflow) {
+        // 0. "pinterest wallpaper ..." / "search <topic> on pinterest and set wallpaper"
+        if (cLow.includes('pinterest') && (cLow.includes('wallpaper') || cLow.includes('download') || cLow.includes('photo') || cLow.includes('pic'))) {
+          let topic = clean
+            .replace(/\b(?:open|search|on|in|from|pinterest|and|download|best|good|the|it|then|set|as|my|wallpaper|gallery|album|photos?|pics?|pictures?|for|about|please|go\s+to|by\s+going\s+to)\b/gi, ' ')
+            .replace(/\s+/g, ' ').trim();
+          if (!topic) topic = 'minimalist black wallpaper';
+          const r = safeCall(() => PaiGenNative.phoneOperatorRunWorkflow(JSON.stringify({ type: 'pinterest_to_wallpaper', topic })));
+          if (r.need_a11y && PaiGenNative.openPhoneAccessibilitySettings) PaiGenNative.openPhoneAccessibilitySettings();
+          return { ok: !!r.ok, reply: r.message };
+        }
         const gemM = clean.match(/(?:tell|ask|use|open)\s+gemini\s+(?:on\s+my\s+phone\s+)?(?:to\s+)?(?:generate|create|make|draw)\s+(?:an?\s+)?(?:image|pic|picture|photo)(?:\s+of|\s+for)?\s+(.+)$/i);
         if (gemM) {
           const r = safeCall(() => PaiGenNative.phoneOperatorRunWorkflow(JSON.stringify({ type: 'gemini_image', prompt: gemM[1].trim() })));

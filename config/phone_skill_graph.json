@@ -1,0 +1,937 @@
+{
+  "version": "8.1.0",
+  "device": {
+    "model": "vivo V29 5G (V2250)",
+    "android": "15 (SDK 35)",
+    "resolution": "1260x2800"
+  },
+  "total_safe_apps": 96,
+  "blocked_packages": [
+    "com.bankofbaroda.mconnect",
+    "com.bankofbaroda.upi",
+    "com.digilocker.android",
+    "com.rs.mirae"
+  ],
+  "apps": {
+    "pinterest": {
+      "package": "com.pinterest",
+      "category": "media",
+      "aliases": [
+        "pin",
+        "pins",
+        "wallpaper app"
+      ],
+      "deep_links": {
+        "search": "https://www.pinterest.com/search/pins/?q={query}",
+        "home": "https://www.pinterest.com/"
+      },
+      "screens": [
+        "home_feed",
+        "search_results",
+        "pin_detail",
+        "more_options"
+      ],
+      "key_buttons": [
+        "Search",
+        "More",
+        "More options",
+        "Download image",
+        "Save"
+      ]
+    },
+    "gallery": {
+      "package": "com.vivo.gallery",
+      "category": "media",
+      "aliases": [
+        "album",
+        "albums",
+        "vivo gallery",
+        "photos local"
+      ],
+      "deep_links": {},
+      "screens": [
+        "albums",
+        "recent_photos",
+        "photo_viewer"
+      ],
+      "key_buttons": [
+        "Albums",
+        "More",
+        "Set as wallpaper",
+        "Wallpaper",
+        "Use as"
+      ]
+    },
+    "photos": {
+      "package": "com.google.android.apps.photos",
+      "category": "media",
+      "aliases": [
+        "google photos"
+      ],
+      "deep_links": {},
+      "screens": [
+        "photos",
+        "viewer"
+      ],
+      "key_buttons": [
+        "Use as",
+        "Wallpaper",
+        "More options"
+      ]
+    },
+    "wallpaper_system": {
+      "package": "com.android.wallpapercropper",
+      "category": "system",
+      "aliases": [
+        "wallpaper",
+        "set wallpaper"
+      ],
+      "deep_links": {},
+      "screens": [
+        "crop_preview"
+      ],
+      "key_buttons": [
+        "Set wallpaper",
+        "Home screen",
+        "Lock screen",
+        "Both"
+      ]
+    },
+    "whatsapp": {
+      "package": "com.whatsapp",
+      "category": "social",
+      "aliases": [
+        "wa",
+        "whats app"
+      ],
+      "deep_links": {
+        "compose_text": "https://api.whatsapp.com/send?text={query}"
+      },
+      "screens": [
+        "chats_list",
+        "search_results",
+        "chat_thread"
+      ],
+      "key_buttons": [
+        "Search",
+        "Message",
+        "Send",
+        "Attach"
+      ],
+      "resource_ids": {
+        "search_btn": "com.whatsapp:id/menuitem_search",
+        "composer": "com.whatsapp:id/entry",
+        "send_btn": "com.whatsapp:id/send"
+      },
+      "requires_confirm_actions": [
+        "Send"
+      ]
+    },
+    "linkedin": {
+      "package": "com.linkedin.android",
+      "category": "social",
+      "aliases": [
+        "linkdin",
+        "linked in"
+      ],
+      "deep_links": {
+        "search": "https://www.linkedin.com/search/results/all/?keywords={query}",
+        "search_posts": "https://www.linkedin.com/search/results/content/?keywords={query}",
+        "feed": "https://www.linkedin.com/feed/"
+      },
+      "screens": [
+        "feed",
+        "search_results",
+        "profile",
+        "posts",
+        "comment_box"
+      ],
+      "key_buttons": [
+        "Search",
+        "Posts",
+        "Like",
+        "Comment",
+        "Repost",
+        "Send",
+        "Post"
+      ],
+      "requires_confirm_actions": [
+        "Post",
+        "Send"
+      ]
+    },
+    "instagram": {
+      "package": "com.instagram.android",
+      "category": "social",
+      "aliases": [
+        "insta",
+        "ig"
+      ],
+      "deep_links": {
+        "explore_tag": "https://www.instagram.com/explore/tags/{query}/"
+      },
+      "screens": [
+        "feed",
+        "explore",
+        "dm_inbox",
+        "chat_thread"
+      ],
+      "key_buttons": [
+        "Search",
+        "Direct",
+        "Message",
+        "Send",
+        "Like",
+        "Comment"
+      ],
+      "requires_confirm_actions": [
+        "Send",
+        "Post",
+        "Share"
+      ]
+    },
+    "telegram": {
+      "package": "org.telegram.messenger",
+      "category": "social",
+      "aliases": [
+        "tg"
+      ],
+      "deep_links": {},
+      "screens": [
+        "chats",
+        "search",
+        "chat_thread"
+      ],
+      "key_buttons": [
+        "Search",
+        "Message",
+        "Send"
+      ],
+      "requires_confirm_actions": [
+        "Send"
+      ]
+    },
+    "gemini": {
+      "package": "com.google.android.apps.bard",
+      "category": "ai",
+      "aliases": [
+        "bard",
+        "google gemini"
+      ],
+      "deep_links": {
+        "web": "https://gemini.google.com/app"
+      },
+      "screens": [
+        "prompt_home",
+        "generating",
+        "image_result"
+      ],
+      "key_buttons": [
+        "Ask Gemini",
+        "Send",
+        "Submit",
+        "Download",
+        "Share"
+      ]
+    },
+    "chatgpt": {
+      "package": "com.openai.chatgpt",
+      "category": "ai",
+      "aliases": [
+        "gpt"
+      ],
+      "deep_links": {},
+      "screens": [
+        "chat"
+      ],
+      "key_buttons": [
+        "Message",
+        "Send"
+      ]
+    },
+    "youtube": {
+      "package": "com.google.android.youtube",
+      "category": "media",
+      "aliases": [
+        "yt"
+      ],
+      "deep_links": {
+        "search": "https://www.youtube.com/results?search_query={query}"
+      },
+      "screens": [
+        "home",
+        "search_results",
+        "player"
+      ],
+      "key_buttons": [
+        "Search",
+        "Search YouTube",
+        "Subscribe",
+        "Like"
+      ]
+    },
+    "github": {
+      "package": "com.github.android",
+      "category": "dev",
+      "aliases": [
+        "gh",
+        "git hub"
+      ],
+      "deep_links": {
+        "search": "https://github.com/search?q={query}"
+      },
+      "screens": [
+        "home",
+        "search",
+        "repo"
+      ],
+      "key_buttons": [
+        "Search",
+        "Repositories",
+        "Issues",
+        "Pull requests"
+      ]
+    },
+    "clock": {
+      "package": "com.android.deskclock",
+      "category": "system",
+      "aliases": [
+        "alarm",
+        "timer"
+      ],
+      "deep_links": {
+        "alarm_intent": "android.intent.action.SET_ALARM",
+        "timer_intent": "android.intent.action.SET_TIMER"
+      },
+      "screens": [
+        "alarm",
+        "timer"
+      ],
+      "key_buttons": [
+        "Save",
+        "Start"
+      ]
+    },
+    "gcmob": {
+      "package": "com.mm.android.direct.g_CMOB_XU",
+      "category": "security",
+      "aliases": [
+        "cctv",
+        "cpplus"
+      ],
+      "deep_links": {},
+      "screens": [
+        "live_view"
+      ],
+      "key_buttons": [
+        "CAM2"
+      ]
+    },
+    "brave": {
+      "package": "com.brave.browser",
+      "category": "browser",
+      "aliases": [
+        "brave browser"
+      ],
+      "deep_links": {
+        "search": "https://www.google.com/search?q={query}"
+      }
+    },
+    "chrome": {
+      "package": "com.android.chrome",
+      "category": "browser",
+      "aliases": [
+        "browser",
+        "google chrome"
+      ],
+      "deep_links": {
+        "search": "https://www.google.com/search?q={query}"
+      }
+    },
+    "maps": {
+      "package": "com.google.android.apps.maps",
+      "category": "nav",
+      "aliases": [
+        "google maps"
+      ],
+      "deep_links": {
+        "search": "geo:0,0?q={query}"
+      }
+    },
+    "calendar": {
+      "package": "com.google.android.calendar",
+      "category": "productivity",
+      "aliases": [
+        "cal",
+        "events"
+      ],
+      "deep_links": {
+        "insert": "content://com.android.calendar/events"
+      }
+    },
+    "reddit": {
+      "package": "com.reddit.frontpage",
+      "category": "social",
+      "aliases": [],
+      "deep_links": {
+        "search": "https://www.reddit.com/search/?q={query}"
+      }
+    },
+    "discord": {
+      "package": "com.discord",
+      "category": "social",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "messenger": {
+      "package": "com.facebook.orca",
+      "category": "social",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "facebook": {
+      "package": "com.facebook.katana",
+      "category": "social",
+      "aliases": [
+        "fb"
+      ],
+      "deep_links": {}
+    },
+    "unstop": {
+      "package": "com.dare2compete.app",
+      "category": "career",
+      "aliases": [
+        "dare2compete"
+      ],
+      "deep_links": {}
+    },
+    "amazon": {
+      "package": "in.amazon.mShop.android.shopping",
+      "category": "shopping",
+      "aliases": [],
+      "deep_links": {
+        "search": "https://www.amazon.in/s?k={query}"
+      }
+    },
+    "flipkart": {
+      "package": "com.flipkart.android",
+      "category": "shopping",
+      "aliases": [],
+      "deep_links": {
+        "search": "https://www.flipkart.com/search?q={query}"
+      }
+    },
+    "zomato": {
+      "package": "com.application.zomato",
+      "category": "food",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "blinkit": {
+      "package": "com.grofers.customerapp",
+      "category": "food",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "uber": {
+      "package": "com.ubercab",
+      "category": "travel",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "ola": {
+      "package": "com.olacabs.customer",
+      "category": "travel",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "rapido": {
+      "package": "com.rapido.passenger",
+      "category": "travel",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "train": {
+      "package": "com.whereismytrain.android",
+      "category": "travel",
+      "aliases": [
+        "where is my train"
+      ],
+      "deep_links": {}
+    },
+    "sony": {
+      "package": "com.sony.songpal.mdr",
+      "category": "hardware",
+      "aliases": [
+        "headphones"
+      ],
+      "deep_links": {}
+    },
+    "docs": {
+      "package": "com.google.android.apps.docs",
+      "category": "productivity",
+      "aliases": [
+        "google docs"
+      ],
+      "deep_links": {}
+    },
+    "roblox": {
+      "package": "com.roblox.client",
+      "category": "gaming",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "android": {
+      "package": "app.ninjavpn.android",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "reader": {
+      "package": "com.adobe.reader",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "thirdpartyclient": {
+      "package": "com.amazon.avod.thirdpartyclient",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "camera": {
+      "package": "com.android.camera",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "cameraextensions": {
+      "package": "com.android.cameraextensions",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "providers_calendar": {
+      "package": "com.android.providers.calendar",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "vending": {
+      "package": "com.android.vending",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "wallpaperbackup": {
+      "package": "com.android.wallpaperbackup",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "myandroid": {
+      "package": "com.anu.main.myandroid",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "fakegps": {
+      "package": "com.blogspot.newapphorizons.fakegps",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "freefiremax": {
+      "package": "com.dts.freefiremax",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "ai": {
+      "package": "com.fiesta.ai",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "ffi": {
+      "package": "com.garena.game.ffi",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "booster": {
+      "package": "com.goodev.volume.booster",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "gm": {
+      "package": "com.google.android.gm",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "gms": {
+      "package": "com.google.android.gms",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "history": {
+      "package": "com.google.android.gms.location.history",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "supervision": {
+      "package": "com.google.android.gms.supervision",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "asi": {
+      "package": "com.google.android.overlay.gmsconfig.asi",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "common": {
+      "package": "com.google.android.overlay.gmsconfig.common",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "comms": {
+      "package": "com.google.android.overlay.gmsconfig.comms",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "geotz": {
+      "package": "com.google.android.overlay.gmsconfig.geotz",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "gsa": {
+      "package": "com.google.android.overlay.gmsconfig.gsa",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "nosafetycenter": {
+      "package": "com.google.android.overlay.gmsconfig.nosafetycenter",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "personalsafety": {
+      "package": "com.google.android.overlay.gmsconfig.personalsafety",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "gmsconfig_photos": {
+      "package": "com.google.android.overlay.gmsconfig.photos",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "searchselector": {
+      "package": "com.google.android.overlay.gmsconfig.searchselector",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "tier1": {
+      "package": "com.google.android.overlay.gmsconfig.tier1",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "verifier": {
+      "package": "com.google.android.verifier",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "dynamicspot": {
+      "package": "com.jamworks.dynamicspot",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "myjio": {
+      "package": "com.jio.myjio",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "jiomart": {
+      "package": "com.jpl.jiomart",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "app": {
+      "package": "com.kulfi.app",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "lvoverseas": {
+      "package": "com.lemon.lvoverseas",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "safetymapd": {
+      "package": "com.life360.android.safetymapd",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "supply": {
+      "package": "com.meesho.supply",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "activity": {
+      "package": "com.mventus.selfcare.activity",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "mediaclient": {
+      "package": "com.netflix.mediaclient",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "kinemasterfree": {
+      "package": "com.nexstreaming.app.kinemasterfree",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "paigen_ai": {
+      "package": "com.paigen.ai",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "solarsmash": {
+      "package": "com.paradyme.solarsmash",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "pixelfed": {
+      "package": "com.pixelfed",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "truecaller": {
+      "package": "com.truecaller",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "alphacamera": {
+      "package": "com.vivo.alphacamera",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "calculator": {
+      "package": "com.vivo.calculator",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "behavior": {
+      "package": "com.vivo.livewallpaper.behavior",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "resources": {
+      "package": "com.vivo.livewallpaper.behavior.resources",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "behaviormountain": {
+      "package": "com.vivo.livewallpaper.behaviormountain",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "box": {
+      "package": "com.vivo.livewallpaper.box",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "floatingcloud": {
+      "package": "com.vivo.livewallpaper.floatingcloud",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "ocean": {
+      "package": "com.vivo.livewallpaper.ocean",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "oceanvertical": {
+      "package": "com.vivo.livewallpaper.oceanvertical",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "plant": {
+      "package": "com.vivo.livewallpaper.plant",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "monochromeicons": {
+      "package": "com.vivo.monochromeicons",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "widget_gallery": {
+      "package": "com.vivo.widget.gallery",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "ztezscreenshot": {
+      "package": "com.zjx.ztezscreenshot",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "print": {
+      "package": "epson.print",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "hotstar": {
+      "package": "in.startv.hotstar",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "retro": {
+      "package": "io.lonepalm.retro",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "a5ff5e50705997399_v2": {
+      "package": "org.chromium.webapk.a5ff5e50705997399_v2",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "ac788b6cda8479e80_v2": {
+      "package": "org.chromium.webapk.ac788b6cda8479e80_v2",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    },
+    "adc41baf0bb7a7bd2_v2": {
+      "package": "org.chromium.webapk.adc41baf0bb7a7bd2_v2",
+      "category": "installed",
+      "aliases": [],
+      "deep_links": {}
+    }
+  },
+  "handoff_edges": [
+    {
+      "from": "pinterest",
+      "to": "mediastore",
+      "mechanism": "download_image",
+      "note": "Download highest-res pin to Pictures/Pinterest"
+    },
+    {
+      "from": "mediastore",
+      "to": "gallery",
+      "mechanism": "content_uri",
+      "note": "Poll newest image via MediaStore.Images.Media"
+    },
+    {
+      "from": "mediastore",
+      "to": "wallpaper_system",
+      "mechanism": "crop_set_wallpaper_intent",
+      "note": "WallpaperManager.getCropAndSetWallpaperIntent(uri)"
+    },
+    {
+      "from": "gallery",
+      "to": "wallpaper_system",
+      "mechanism": "set_as_wallpaper",
+      "note": "Open Album -> photo -> Set as wallpaper"
+    },
+    {
+      "from": "gemini",
+      "to": "mediastore",
+      "mechanism": "save_image",
+      "note": "Save Gemini generated image locally"
+    },
+    {
+      "from": "gemini",
+      "to": "linkedin",
+      "mechanism": "android_share_intent",
+      "note": "Share image to LinkedIn composer (HITL pause before Post)"
+    },
+    {
+      "from": "linkedin",
+      "to": "paigen",
+      "mechanism": "operator_result_intent",
+      "note": "Return extracted post text for summary & TTS"
+    },
+    {
+      "from": "linkedin",
+      "to": "clipboard",
+      "mechanism": "clipboard_draft",
+      "note": "Stage verified comment draft cleanly"
+    },
+    {
+      "from": "clipboard",
+      "to": "whatsapp",
+      "mechanism": "paste_composer",
+      "note": "Inject draft text safely & pause before Send"
+    },
+    {
+      "from": "clipboard",
+      "to": "instagram",
+      "mechanism": "paste_composer",
+      "note": "Inject DM draft safely & pause before Send"
+    },
+    {
+      "from": "clipboard",
+      "to": "linkedin",
+      "mechanism": "paste_composer",
+      "note": "Inject comment/post draft & pause before Post"
+    },
+    {
+      "from": "paigen",
+      "to": "clock",
+      "mechanism": "alarm_clock_intent",
+      "note": "ACTION_SET_ALARM / ACTION_SET_TIMER"
+    },
+    {
+      "from": "paigen",
+      "to": "calendar",
+      "mechanism": "calendar_insert_intent",
+      "note": "ACTION_INSERT CalendarContract.Events"
+    }
+  ]
+}

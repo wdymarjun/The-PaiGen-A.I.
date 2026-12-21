@@ -939,7 +939,7 @@ class handler(BaseHTTPRequestHandler):
                 _CLOUD_TTS_CACHE
             except NameError:
                 _CLOUD_TTS_CACHE = {}
-            ck = f"{target_voice}|{rate_ov}|{pitch_ov}|{text[:1000]}"
+            ck = f"{target_voice}|{rate_ov}|{pitch_ov}|{text[:2200]}"
             cached_mp3 = _CLOUD_TTS_CACHE.get(ck)
             if cached_mp3:
                 self._send_bytes(cached_mp3, "audio/mpeg")
@@ -956,7 +956,7 @@ class handler(BaseHTTPRequestHandler):
 
                 async def _stream_edge(v_name: str) -> bool:
                     nonlocal headers_sent
-                    comm = _edge_tts.Communicate(text=text[:1000], voice=v_name, rate=rate_ov, pitch=pitch_ov)
+                    comm = _edge_tts.Communicate(text=text[:2200], voice=v_name, rate=rate_ov, pitch=pitch_ov)
                     got_any = False
                     async for chunk in comm.stream():
                         if chunk.get("type") == "audio" and chunk.get("data"):
