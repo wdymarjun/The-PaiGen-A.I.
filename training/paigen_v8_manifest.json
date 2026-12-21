@@ -1,0 +1,11 @@
+{
+  "version": "8.0.0",
+  "dataset_path": "C:\\Users\\mail6\\.gemini\\antigravity\\scratch\\The-PaiGen-A.I\\training\\paigen_v8_disciplined_dataset.jsonl",
+  "sha256": "f07db92c433e4ee9d61f5dee36e62e83c930c5e5817f4eb490cf76411d60d0fb",
+  "core_examples_unique": 22,
+  "core_examples_total": 66,
+  "replay_examples_v67": 70,
+  "total_samples": 136,
+  "approval_status": "candidate_approved_for_training",
+  "rollback_target": "paigen-ai:latest (v6.7)"
+}

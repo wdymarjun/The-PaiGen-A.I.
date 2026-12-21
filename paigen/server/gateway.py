@@ -1594,6 +1594,231 @@ async def handle_phone_agent_step(request: web.Request) -> web.Response:
     return web.json_response({"status": "success", "step": step})
 
 
+# ── PaiGen v8.0 Disciplined Core Endpoints ───────────────────────────────────
+_v8_companion = None
+_v8_memory = None
+_v8_proactive = None
+_v8_workflow = None
+_v8_governance = None
+
+
+def _get_v8():
+    global _v8_companion, _v8_memory, _v8_proactive, _v8_workflow, _v8_governance
+    if _v8_companion is None:
+        from paigen.disciplined import (
+            CompanionService,
+            ModelGovernance,
+            ProactiveRuleEngine,
+            ProvenanceMemory,
+            VerifiedProjectWorkflow,
+        )
+        _v8_companion = CompanionService()
+        _v8_memory = ProvenanceMemory()
+        _v8_proactive = ProactiveRuleEngine()
+        _v8_proactive.seed_default_rules()
+        _v8_workflow = VerifiedProjectWorkflow()
+        _v8_governance = ModelGovernance()
+    return _v8_companion, _v8_memory, _v8_proactive, _v8_workflow, _v8_governance
+
+
+async def handle_v8_companion(request: web.Request) -> web.Response:
+    comp, _, _, _, _ = _get_v8()
+    if request.method == "GET":
+        return web.json_response({"status": "success", "indicators": comp.get_indicators(), "startup_installed": comp.is_windows_startup_installed()})
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    act = str(body.get("action", "")).lower()
+    if act == "kill":
+        return web.json_response(comp.engage_kill_switch(str(body.get("reason", "api_kill_switch"))))
+    if act == "reset_kill":
+        return web.json_response(comp.reset_kill_switch())
+    if act == "mic":
+        return web.json_response(comp.set_microphone(bool(body.get("enabled", False))))
+    if act == "camera":
+        return web.json_response(comp.set_camera(bool(body.get("enabled", False))))
+    if act == "wake":
+        return web.json_response(comp.set_wake_listening(bool(body.get("enabled", False)), body.get("wake_word")))
+    if act == "startup":
+        return web.json_response(comp.configure_windows_startup(bool(body.get("enabled", False))))
+    return web.json_response({"status": "error", "message": "Unknown companion action"}, status=400)
+
+
+async def handle_v8_memory(request: web.Request) -> web.Response:
+    _, mem, _, _, _ = _get_v8()
+    if request.method == "GET":
+        return web.json_response({
+            "status": "success",
+            "active_context": mem.get_active_context(),
+            "opted_in_signals": mem.list_signal_opt_ins(),
+            "memories": mem.inspect(
+                query=request.query.get("q", ""),
+                category=request.query.get("category"),
+                scope=request.query.get("scope"),
+            ),
+        })
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"status": "error", "message": "Invalid JSON"}, status=400)
+    act = str(body.get("action", "remember")).lower()
+    try:
+        if act == "remember":
+            item = mem.remember(
+                body.get("key", ""),
+                body.get("value", ""),
+                source=body.get("source", "user_explicit"),
+                category=body.get("category", "fact"),
+                scope=body.get("scope", "global"),
+                pinned=bool(body.get("pinned", False)),
+            )
+            return web.json_response({"status": "success", "memory": item})
+        if act == "edit":
+            item = mem.edit(
+                int(body["id"]),
+                value=body.get("value"),
+                key=body.get("key"),
+                source=body.get("source"),
+                category=body.get("category"),
+                scope=body.get("scope"),
+                pinned=body.get("pinned"),
+            )
+            return web.json_response({"status": "success", "memory": item})
+        if act == "forget":
+            ok = mem.forget(int(body["id"]))
+            return web.json_response({"status": "success", "deleted": ok})
+        if act == "context":
+            ctx = mem.set_active_context(
+                project_name=body.get("project_name"),
+                repo_path=body.get("repo_path"),
+                current_task=body.get("current_task"),
+            )
+            return web.json_response({"status": "success", "active_context": ctx})
+        if act == "signal_opt_in":
+            sigs = mem.set_signal_opt_in(str(body.get("signal_type", "")), bool(body.get("enabled", False)))
+            return web.json_response({"status": "success", "opted_in_signals": sigs})
+        if act == "ingest_signal":
+            res = mem.ingest_signal(
+                str(body.get("signal_type", "")),
+                body.get("payload") if isinstance(body.get("payload"), dict) else {},
+                source=str(body.get("source", "api_hook")),
+            )
+            if res.get("accepted"):
+                _, _, pro, _, _ = _get_v8()
+                em = pro.evaluate_event(str(body.get("signal_type", "")), res["payload"])
+                res["suggestions"] = em
+            return web.json_response({"status": "success", **res})
+        return web.json_response({"status": "error", "message": "Unknown memory action"}, status=400)
+    except Exception as exc:
+        return web.json_response({"status": "error", "message": str(exc)}, status=400)
+
+
+async def handle_v8_proactive(request: web.Request) -> web.Response:
+    _, _, pro, _, _ = _get_v8()
+    if request.method == "GET":
+        return web.json_response({
+            "status": "success",
+            "rules": pro.list_rules(),
+            "suggestions": pro.list_suggestions(status=request.query.get("status")),
+        })
+    try:
+        body = await request.json()
+        act = str(body.get("action", "add_rule")).lower()
+        if act == "add_rule":
+            r = pro.add_rule(
+                body.get("name", ""),
+                body.get("trigger_type", ""),
+                body.get("suggestion_template", ""),
+                condition=body.get("condition"),
+                proposed_action=body.get("proposed_action", ""),
+                cooldown_sec=float(body.get("cooldown_sec", 120.0)),
+            )
+            return web.json_response({"status": "success", "rule": r})
+        if act == "toggle_rule":
+            r = pro.set_rule_enabled(int(body["id"]), bool(body.get("enabled", True)))
+            return web.json_response({"status": "success", "rule": r})
+        if act == "decide":
+            s = pro.decide_suggestion(int(body["id"]), str(body.get("decision", "dismissed")))
+            return web.json_response({"status": "success", "suggestion": s})
+        return web.json_response({"status": "error", "message": "Unknown proactive action"}, status=400)
+    except Exception as exc:
+        return web.json_response({"status": "error", "message": str(exc)}, status=400)
+
+
+async def handle_v8_workflow(request: web.Request) -> web.Response:
+    _, _, _, wf, _ = _get_v8()
+    if request.method == "GET":
+        wid = request.query.get("id")
+        if wid and wid.isdigit():
+            return web.json_response({"status": "success", "workflow": wf.get_workflow(int(wid))})
+        return web.json_response({"status": "success", "workflows": wf.list_workflows()})
+    try:
+        body = await request.json()
+        act = str(body.get("action", "start")).lower()
+        if act == "start":
+            res = wf.start_workflow(body.get("title", ""), body.get("idea", ""), body.get("repo_path", ""), body.get("plan_steps"))
+            return web.json_response({"status": "success", "workflow": res})
+        if act == "isolate":
+            return web.json_response({"status": "success", "workflow": wf.create_isolated_worktree(int(body["workflow_id"]))})
+        if act == "checkpoint":
+            cp = wf.record_checkpoint(int(body["workflow_id"]), body.get("label", "checkpoint"), body.get("note", ""))
+            return web.json_response({"status": "success", "checkpoint": cp})
+        if act == "test":
+            argv = body.get("argv") if isinstance(body.get("argv"), list) else ["python", "-m", "unittest", "discover", "tests"]
+            tr = wf.run_verified_tests(int(body["workflow_id"]), [str(x) for x in argv])
+            return web.json_response({"status": "success", "test_run": tr})
+        if act == "request_approval":
+            ap = wf.request_approval(int(body["workflow_id"]), body.get("action_type", "apply_changes"), body.get("summary", ""))
+            return web.json_response({"status": "success", "approval": ap})
+        if act == "decide_approval":
+            ap = wf.decide_approval(int(body["approval_id"]), bool(body.get("approved", False)), body.get("decided_by", "Arjun Singh"), body.get("note", ""))
+            return web.json_response({"status": "success", "approval": ap})
+        if act == "cleanup":
+            return web.json_response(wf.cleanup_worktree(int(body["workflow_id"]), bool(body.get("delete_branch", False))))
+        return web.json_response({"status": "error", "message": "Unknown workflow action"}, status=400)
+    except Exception as exc:
+        return web.json_response({"status": "error", "message": str(exc)}, status=400)
+
+
+async def handle_v8_governance(request: web.Request) -> web.Response:
+    _, _, _, _, gov = _get_v8()
+    if request.method == "GET":
+        return web.json_response({
+            "status": "success",
+            "examples": gov.list_examples(status=request.query.get("status")),
+            "versions": gov.list_versions(),
+            "log": gov.get_log(),
+        })
+    try:
+        body = await request.json()
+        act = str(body.get("action", "")).lower()
+        if act == "propose":
+            ex = gov.propose_example(body.get("user_prompt", ""), body.get("assistant_response", ""), body.get("source", "user_proposed"), body.get("rationale", ""))
+            return web.json_response({"status": "success", "example": ex})
+        if act == "review":
+            ex = gov.review_example(int(body["example_id"]), bool(body.get("approved", False)), body.get("reviewer", "Arjun Singh"), body.get("note", ""))
+            return web.json_response({"status": "success", "example": ex})
+        if act == "promote":
+            v = gov.promote_candidate(int(body["version_id"]), body.get("approved_by", ""))
+            return web.json_response({"status": "success", "version": v})
+        if act == "rollback":
+            v = gov.rollback_to(int(body["version_id"]), body.get("requested_by", "Arjun Singh"))
+            return web.json_response({"status": "success", "version": v})
+        return web.json_response({"status": "error", "message": "Unknown governance action"}, status=400)
+    except Exception as exc:
+        return web.json_response({"status": "error", "message": str(exc)}, status=400)
+
+
+async def handle_v8_eval(request: web.Request) -> web.Response:
+    from paigen.disciplined.eval_harness import EvalHarness
+    harness = EvalHarness()
+    loop = asyncio.get_event_loop()
+    report = await loop.run_in_executor(None, harness.run_system_benchmark)
+    saved = harness.save_report(report)
+    return web.json_response({"status": "success", "report": report, "saved": saved})
+
+
 def create_gateway_app() -> web.Application:
     app = web.Application(client_max_size=32 * 1024 * 1024, middlewares=[cors_middleware])
     app.router.add_get("/", handle_root)
@@ -1626,6 +1851,18 @@ def create_gateway_app() -> web.Application:
     app.router.add_post("/api/agent/phone_step", handle_phone_agent_step)
     app.router.add_get("/api/jarvis/pulse", handle_jarvis_pulse)
     app.router.add_post("/api/jarvis/understand", handle_jarvis_understand)
+    # PaiGen v8.0 Disciplined Core Routes
+    app.router.add_get("/api/v8/companion", handle_v8_companion)
+    app.router.add_post("/api/v8/companion", handle_v8_companion)
+    app.router.add_get("/api/v8/memory", handle_v8_memory)
+    app.router.add_post("/api/v8/memory", handle_v8_memory)
+    app.router.add_get("/api/v8/proactive", handle_v8_proactive)
+    app.router.add_post("/api/v8/proactive", handle_v8_proactive)
+    app.router.add_get("/api/v8/workflow", handle_v8_workflow)
+    app.router.add_post("/api/v8/workflow", handle_v8_workflow)
+    app.router.add_get("/api/v8/governance", handle_v8_governance)
+    app.router.add_post("/api/v8/governance", handle_v8_governance)
+    app.router.add_post("/api/v8/eval", handle_v8_eval)
     app.router.add_get("/api/sentinel/status", handle_sentinel_status)
     app.router.add_post("/api/sentinel/control", handle_sentinel_control)
     app.router.add_get("/api/sentinel/frame", handle_sentinel_frame)
