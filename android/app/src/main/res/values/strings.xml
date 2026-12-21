@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="paigen_accessibility_desc">PaiGen AI Operator uses Android Accessibility to display a visible hovering cursor, read non-sensitive app screens, tap buttons, scroll, navigate, and type into search or comment boxes when you command it. Banking, UPI, and password fields are blocked, and posts/messages are never auto-submitted.</string>
+</resources>

@@ -1110,6 +1110,73 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean isPhoneOperatorEnabled() {
+            return PaiGenAccessibilityService.isServiceEnabled();
+        }
+
+        @JavascriptInterface
+        public void openAccessibilitySettings() {
+            try {
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public String phoneOperatorReadScreen() {
+            PaiGenAccessibilityService svc = PaiGenAccessibilityService.getInstance();
+            if (svc == null) {
+                return "{\"ok\":false,\"message\":\"Enable Settings -> Accessibility -> PaiGen AI Operator first.\"}";
+            }
+            return svc.readActiveScreenJson();
+        }
+
+        @JavascriptInterface
+        public String phoneOperatorTapText(String label) {
+            PaiGenAccessibilityService svc = PaiGenAccessibilityService.getInstance();
+            if (svc == null) {
+                return "{\"ok\":false,\"message\":\"Enable Settings -> Accessibility -> PaiGen AI Operator first.\"}";
+            }
+            return svc.tapByText(label);
+        }
+
+        @JavascriptInterface
+        public String phoneOperatorScroll(String direction) {
+            PaiGenAccessibilityService svc = PaiGenAccessibilityService.getInstance();
+            if (svc == null) {
+                return "{\"ok\":false,\"message\":\"Enable Settings -> Accessibility -> PaiGen AI Operator first.\"}";
+            }
+            return svc.scroll(direction);
+        }
+
+        @JavascriptInterface
+        public String phoneOperatorType(String text) {
+            PaiGenAccessibilityService svc = PaiGenAccessibilityService.getInstance();
+            if (svc == null) {
+                return "{\"ok\":false,\"message\":\"Enable Settings -> Accessibility -> PaiGen AI Operator first.\"}";
+            }
+            return svc.typeTextSafely(text);
+        }
+
+        @JavascriptInterface
+        public String phoneOperatorNav(String action) {
+            PaiGenAccessibilityService svc = PaiGenAccessibilityService.getInstance();
+            if (svc == null) {
+                return "{\"ok\":false,\"message\":\"Enable Settings -> Accessibility -> PaiGen AI Operator first.\"}";
+            }
+            return svc.navigateGlobal(action);
+        }
+
+        @JavascriptInterface
+        public String phoneOperatorHover(boolean enable) {
+            PaiGenAccessibilityService svc = PaiGenAccessibilityService.getInstance();
+            if (svc == null) {
+                return "{\"ok\":false,\"message\":\"Enable Settings -> Accessibility -> PaiGen AI Operator first.\"}";
+            }
+            return svc.setAmbientHover(enable);
+        }
+
+        @JavascriptInterface
         public void requestCallScreeningRole() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 RoleManager rm = (RoleManager) getSystemService(Context.ROLE_SERVICE);

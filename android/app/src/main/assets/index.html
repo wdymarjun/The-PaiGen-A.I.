@@ -513,6 +513,20 @@
       </div>
 
       <div class="card">
+        <div class="card-hdr">
+          <span class="card-title">Genuine Phone Operator (Live Hover Cursor)</span>
+          <button class="btn btn-cyan btn-sm" onclick="openPhoneOperatorSetup()">Enable Accessibility</button>
+        </div>
+        <div id="phoneOpStatus" style="font-size:11px;color:var(--muted);margin-bottom:8px;">Enables glowing hover cursor, screen reading, taps, scrolling &amp; safe typing across apps (blocks banking/OTP fields).</div>
+        <div class="grid-2">
+          <button class="btn btn-ghost btn-sm" id="btnPhoneHover" onclick="togglePhoneHover()">Start Hover Cursor</button>
+          <button class="btn btn-ghost btn-sm" onclick="runPhoneOpQuick('read screen')">Read Screen</button>
+          <button class="btn btn-ghost btn-sm" onclick="runPhoneOpQuick('scroll down')">Scroll Down</button>
+          <button class="btn btn-ghost btn-sm" onclick="runPhoneOpQuick('go home')">Go Home</button>
+        </div>
+      </div>
+
+      <div class="card">
         <div class="card-hdr"><span class="card-title">Vivo V29 / Android Permissions</span></div>
         <div id="permStatus" style="font-size:12px;color:var(--muted);margin-bottom:10px;">Checking permissions...</div>
         <div class="grid-2">
@@ -669,7 +683,7 @@
       }
       if (id === 'tab-pc') { connectLanWs(); refreshScreen(); }
       if (id === 'tab-vault') loadVault();
-      if (id === 'tab-mind') { refreshPermissions(); loadPcAudioDevices(); loadCloudLogs(); loadProjects(); refreshAppUpdateInfo(); }
+      if (id === 'tab-mind') { refreshPermissions(); refreshPhoneOpStatus(); loadPcAudioDevices(); loadCloudLogs(); loadProjects(); refreshAppUpdateInfo(); }
     }
 
     function loadConfig() {
@@ -1201,6 +1215,40 @@
       const webM = clean.match(/^(?:search\s+(?:the\s+)?(?:web|google|internet)\s+(?:for\s+)?|google\s+|search\s+for\s+)(.+)$/i);
       if (webM && PaiGenNative.searchWebOnPhone) {
         const r = safeCall(() => PaiGenNative.searchWebOnPhone(webM[1].trim()));
+        return { ok: !!r.ok, reply: r.message };
+      }
+
+      // ─── Genuine Android Accessibility Operator (Hover, Read, Tap, Scroll, Type, Nav) ───
+      if (/^(?:start|enable|turn\s+on)\s+(?:phone\s+)?hover(?:\s+cursor)?$/.test(cLow) && PaiGenNative.phoneOperatorHover) {
+        const r = safeCall(() => PaiGenNative.phoneOperatorHover(true));
+        return { ok: !!r.ok, reply: r.message };
+      }
+      if (/^(?:stop|disable|turn\s+off)\s+(?:phone\s+)?hover(?:\s+cursor)?$/.test(cLow) && PaiGenNative.phoneOperatorHover) {
+        const r = safeCall(() => PaiGenNative.phoneOperatorHover(false));
+        return { ok: !!r.ok, reply: r.message };
+      }
+      if (/^(?:read|inspect|scan)\s+(?:my\s+|the\s+|this\s+)?screen$|^what'?s\s+on\s+my\s+screen$/.test(cLow) && PaiGenNative.phoneOperatorReadScreen) {
+        const r = safeCall(() => PaiGenNative.phoneOperatorReadScreen());
+        return { ok: !!r.ok, reply: r.message };
+      }
+      const scrollM = cLow.match(/^(?:scroll|swipe)\s+(down|up|left|right)$/);
+      if (scrollM && PaiGenNative.phoneOperatorScroll) {
+        const r = safeCall(() => PaiGenNative.phoneOperatorScroll(scrollM[1]));
+        return { ok: !!r.ok, reply: r.message };
+      }
+      const navM = cLow.match(/^(?:go\s+)?(back|home|recents|recent\s+apps|notifications|quick\s+settings)$/);
+      if (navM && PaiGenNative.phoneOperatorNav) {
+        const r = safeCall(() => PaiGenNative.phoneOperatorNav(navM[1]));
+        return { ok: !!r.ok, reply: r.message };
+      }
+      const tapM = clean.match(/^(?:tap|click|press)\s+(.+)$/i);
+      if (tapM && PaiGenNative.phoneOperatorTapText) {
+        const r = safeCall(() => PaiGenNative.phoneOperatorTapText(tapM[1].trim()));
+        return { ok: !!r.ok, reply: r.message };
+      }
+      const typeM = clean.match(/^(?:type|write|enter\s+text)\s+(.+)$/i);
+      if (typeM && PaiGenNative.phoneOperatorType) {
+        const r = safeCall(() => PaiGenNative.phoneOperatorType(typeM[1]));
         return { ok: !!r.ok, reply: r.message };
       }
 
@@ -2207,6 +2255,39 @@
     function grantCallScreen() { if (hasNative) PaiGenNative.requestCallScreeningRole(); }
     function grantBatteryUnrestricted() { if (hasNative && PaiGenNative.requestBatteryOptimizationExemption) PaiGenNative.requestBatteryOptimizationExemption(); }
     function grantFullScreenCalls() { if (hasNative && PaiGenNative.requestFullScreenIntentPermission) PaiGenNative.requestFullScreenIntentPermission(); }
+    let phoneHoverOn = false;
+    function refreshPhoneOpStatus() {
+      const el = document.getElementById('phoneOpStatus');
+      if (!el || !hasNative || !PaiGenNative.isPhoneOperatorEnabled) return;
+      const on = PaiGenNative.isPhoneOperatorEnabled();
+      el.innerText = on
+        ? 'ACTIVE: Glowing hover cursor, screen reading, taps, scrolling & safe typing ready.'
+        : 'OFF: Tap Enable Accessibility -> PaiGen AI Operator (one-time Android toggle).';
+      el.style.color = on ? 'var(--emerald)' : 'var(--muted)';
+    }
+    function openPhoneOperatorSetup() {
+      if (hasNative && PaiGenNative.openAccessibilitySettings) {
+        PaiGenNative.openAccessibilitySettings();
+      } else {
+        alert('Open Android Settings -> Accessibility -> PaiGen AI Operator.');
+      }
+    }
+    function togglePhoneHover() {
+      if (!hasNative || !PaiGenNative.phoneOperatorHover) return;
+      phoneHoverOn = !phoneHoverOn;
+      const r = JSON.parse(PaiGenNative.phoneOperatorHover(phoneHoverOn));
+      if (!r.ok) { phoneHoverOn = false; }
+      const btn = document.getElementById('btnPhoneHover');
+      if (btn) btn.innerText = phoneHoverOn ? 'Stop Hover Cursor' : 'Start Hover Cursor';
+      refreshPhoneOpStatus();
+      speakOut(r.message || 'Done.', 'en', null);
+    }
+    function runPhoneOpQuick(cmd) {
+      switchTab('tab-core');
+      addChatMsg('mainChatBox', cmd, 'user');
+      sendMainQuery(cmd);
+    }
+
     function openVivoSettings() { if (hasNative && PaiGenNative.openAppDetailsSettings) PaiGenNative.openAppDetailsSettings(); }
 
     let btBridgeActive = false;
