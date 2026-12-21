@@ -49,10 +49,29 @@
     body {
       display: flex;
       flex-direction: column;
-      background:
-        radial-gradient(120% 50% at 50% 0%, rgba(255, 255, 255, 0.055) 0%, rgba(0, 0, 0, 0) 60%),
-        #000000;
+      position: relative;
+      background: #000000;
     }
+    .app-bg-layer {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0.72;
+      pointer-events: none;
+      z-index: 0;
+    }
+    .app-bg-scrim {
+      position: fixed;
+      inset: 0;
+      background:
+        radial-gradient(110% 45% at 50% 0%, rgba(255, 255, 255, 0.045) 0%, rgba(0, 0, 0, 0.28) 55%, rgba(0, 0, 0, 0.65) 100%);
+      pointer-events: none;
+      z-index: 0;
+    }
+    .topbar, .pages, .bottom-nav { position: relative; z-index: 2; }
+    .bottom-nav { position: fixed; z-index: 40; }
 
     .ico-svg {
       width: 16px;
@@ -83,17 +102,23 @@
     }
     .brand { display: flex; align-items: center; gap: 12px; color: var(--text); }
     .brand-mark {
-      width: 34px;
-      height: 34px;
+      width: 36px;
+      height: 36px;
       border-radius: 10px;
-      border: 1px solid var(--line-strong);
-      background: linear-gradient(160deg, #222222 0%, #090909 100%);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 4px 14px rgba(0, 0, 0, 0.7);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      background: #000000;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30), 0 4px 16px rgba(0, 0, 0, 0.85);
       display: flex;
       align-items: center;
       justify-content: center;
       overflow: hidden;
       flex-shrink: 0;
+    }
+    .brand-mark img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
     }
     .brand-name { font-size: 14px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.15; }
     .brand-sub {
@@ -247,13 +272,14 @@
       width: 100%;
       height: 100%;
       object-fit: cover;
-      opacity: 0.32;
+      opacity: 0.42;
+      transform: scale(1.06);
       pointer-events: none;
     }
     .hero-core-scrim {
       position: absolute;
       inset: 0;
-      background: radial-gradient(circle at 50% 44%, rgba(0, 0, 0, 0.08) 0%, rgba(0, 0, 0, 0.90) 76%);
+      background: radial-gradient(circle at 50% 42%, rgba(0, 0, 0, 0.04) 0%, rgba(0, 0, 0, 0.78) 68%, rgba(0, 0, 0, 0.96) 100%);
       pointer-events: none;
     }
     .hero-core-top {
@@ -569,6 +595,43 @@
       line-height: 1.45;
     }
 
+    .vault-banner {
+      position: relative;
+      height: 92px;
+      border-radius: var(--r-lg);
+      overflow: hidden;
+      border: 1px solid var(--line-strong);
+      background: #000000;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      padding: 14px 16px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 10px 26px rgba(0, 0, 0, 0.7);
+    }
+    .vault-banner img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0.78;
+      pointer-events: none;
+    }
+    .vault-banner > * { position: relative; z-index: 2; }
+    .kill-banner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: var(--r-md);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: linear-gradient(180deg, rgba(22, 22, 22, 0.92) 0%, rgba(8, 8, 8, 0.96) 100%);
+    }
+    .kill-banner.killed {
+      border-color: #FFFFFF;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+    }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
     }
@@ -576,6 +639,8 @@
 </head>
 
 <body>
+  <img class="app-bg-layer" src="img/paigen_vault_bg.jpg" alt="" onerror="this.style.display='none'">
+  <div class="app-bg-scrim"></div>
   <!-- Monoline Vector Icon Sprite (zero emoji clutter) -->
   <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
     <symbol id="i-core" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="9" ry="3.6"/><ellipse cx="12" cy="12" rx="3.6" ry="9"/></symbol>
@@ -607,7 +672,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark">
-        <svg class="ico-svg" viewBox="0 0 24 24"><use href="#i-core"/></svg>
+        <img src="img/paigen_icon_mark.jpg" alt="PaiGen" onerror="this.style.display='none'">
       </div>
       <div>
         <div class="brand-name">PaiGen</div>
@@ -626,7 +691,7 @@
         <div class="hero-core-scrim"></div>
         <div class="hero-core-top">
           <span style="display:inline-flex;align-items:center;gap:6px;"><span class="live-dot"></span>J.A.R.V.I.S. 3D Core</span>
-          <span id="coreModeLabel" style="font-variant-numeric:tabular-nums;">v7.0</span>
+          <span id="coreModeLabel" style="font-variant-numeric:tabular-nums;">v7.1</span>
         </div>
         <canvas id="faceCanvas" width="220" height="220"></canvas>
         <div class="core-status" id="coreStatus">Ready · Male J.A.R.V.I.S. voice active</div>
@@ -915,10 +980,18 @@
 
     <!-- ═══════════════ TAB 3: VAULT ═══════════════ -->
     <section class="tab-pane" id="tab-vault">
+      <div class="vault-banner">
+        <img src="img/paigen_vault_bg.jpg" alt="" onerror="this.style.display='none'">
+        <div>
+          <div style="font-size:16px;font-weight:600;letter-spacing:-0.02em;">Call Vault</div>
+          <div class="subtle-note" style="color:#B8B8B8;">Local recordings, transcripts &amp; risk tags</div>
+        </div>
+        <button class="btn btn-cyan btn-sm" onclick="haptic();loadVault()">Sync</button>
+      </div>
       <div class="card card-reticle">
         <div class="card-hdr">
-          <span class="card-title"><svg class="ico-svg" viewBox="0 0 24 24"><use href="#i-vault"/></svg>Call recordings &amp; transcripts</span>
-          <button class="btn btn-cyan btn-sm" onclick="haptic();loadVault()">Sync</button>
+          <span class="card-title"><svg class="ico-svg" viewBox="0 0 24 24"><use href="#i-vault"/></svg>Saved recordings</span>
+          <span class="pill" style="font-variant-numeric:tabular-nums;">Encrypted local</span>
         </div>
         <div id="vaultList" style="display:flex;flex-direction:column;gap:10px;">
           <div class="subtle-note" style="text-align:center;padding:24px 8px;">No recorded calls yet.</div>
@@ -929,6 +1002,20 @@
     <!-- ═══════════════ TAB 4: SYSTEM ═══════════════ -->
     <section class="tab-pane" id="tab-mind">
       <!-- Phone Operator stays expanded at top for instant access -->
+      <div class="card card-reticle">
+        <div class="card-hdr">
+          <span class="card-title"><svg class="ico-svg" viewBox="0 0 24 24"><use href="#i-shield"/></svg>Privacy &amp; Kill Switch</span>
+          <span class="pill" id="v8SensorPill">MIC:OFF · CAM:OFF</span>
+        </div>
+        <div class="kill-banner" id="v8KillBanner">
+          <div style="min-width:0;">
+            <div style="font-size:12px;font-weight:600;">Zero random sensing</div>
+            <div class="subtle-note" id="v8KillStatus">Sensors stay off until enabled · No mouse drift</div>
+          </div>
+          <button class="btn btn-cyan btn-sm" id="btnV8Kill" onclick="haptic('strong');toggleV8KillSwitch()">Kill switch</button>
+        </div>
+      </div>
+
       <div class="card card-reticle">
         <div class="card-hdr">
           <span class="card-title"><svg class="ico-svg" viewBox="0 0 24 24"><use href="#i-cursor"/></svg>Phone Operator (vivo V29)</span>
@@ -1133,7 +1220,7 @@
       if (el) el.innerText = '“' + String(text).slice(-52) + '”';
     };
 
-    // ─── 1. Interactive 3D Gyroscopic Icosahedron Arc-Core (Pure Monochrome) ───
+    // ─── 1. Multi-Shell 3D Machined Geodesic Core (Pure Monochrome v7.1) ──────
     const canvas = document.getElementById('faceCanvas');
     const ctx = canvas.getContext('2d');
     const _dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -1142,10 +1229,12 @@
     canvas.height = _CS * _dpr;
     ctx.scale(_dpr, _dpr);
 
-    let tick = 0, rotY = 0.4, rotX = 0.25, velY = 0.0085, velX = 0.0025;
+    let tick = 0, rotY = 0.45, rotX = 0.28, velY = 0.0085, velX = 0.0022;
     let dragging3d = false, lastPx = 0, lastPy = 0, pulseBoost = 0;
+    const _reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const _shockwaves = [];
 
-    // Build icosahedron vertices & edges for crisp 3D geometry
+    // Outer icosahedron (vertices, edges, AND triangular faces for studio-lit shading)
     const _phi = (1 + Math.sqrt(5)) / 2;
     const _rawV = [
       [-1, _phi, 0], [1, _phi, 0], [-1, -_phi, 0], [1, -_phi, 0],
@@ -1163,15 +1252,26 @@
         if (d < 1.15) _edges.push([i, j]);
       }
     }
-    const _orbParticles = Array.from({ length: 28 }, (_, i) => ({
-      a: (i / 28) * Math.PI * 2,
-      r: 72 + (i % 4) * 6,
-      s: (i % 2 === 0 ? 1 : -1) * (0.004 + (i % 5) * 0.0012),
-      tilt: (i % 3 - 1) * 0.55
+    const _faces = [
+      [0,11,5],[0,5,1],[0,1,7],[0,7,10],[0,10,11],
+      [1,5,9],[5,11,4],[11,10,2],[10,7,6],[7,1,8],
+      [3,9,4],[3,4,2],[3,2,6],[3,6,8],[3,8,9],
+      [4,9,5],[2,4,11],[6,2,10],[8,6,7],[9,8,1]
+    ];
+    // Inner counter-rotating octahedron crystal
+    const _octV = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+    const _octE = [[0,2],[0,3],[0,4],[0,5],[1,2],[1,3],[1,4],[1,5],[2,4],[4,3],[3,5],[5,2]];
+
+    const _orbParticles = Array.from({ length: 34 }, (_, i) => ({
+      a: (i / 34) * Math.PI * 2,
+      r: 70 + (i % 5) * 5,
+      s: (i % 2 === 0 ? 1 : -1) * (0.0042 + (i % 4) * 0.0014),
+      tilt: (i % 3 - 1) * 0.58
     }));
 
     canvas.addEventListener('pointerdown', (e) => {
-      dragging3d = true; lastPx = e.clientX; lastPy = e.clientY; pulseBoost = 0.7;
+      dragging3d = true; lastPx = e.clientX; lastPy = e.clientY; pulseBoost = 0.9;
+      _shockwaves.push({ r: 14, a: 0.85 });
       canvas.setPointerCapture && canvas.setPointerCapture(e.pointerId);
       haptic('light');
     });
@@ -1179,19 +1279,46 @@
       if (!dragging3d) return;
       const dx = e.clientX - lastPx, dy = e.clientY - lastPy;
       lastPx = e.clientX; lastPy = e.clientY;
-      rotY += dx * 0.014; rotX += dy * 0.014;
-      velY = dx * 0.003; velX = dy * 0.002;
+      rotY += dx * 0.015; rotX += dy * 0.015;
+      velY = dx * 0.0032; velX = dy * 0.0022;
     });
     canvas.addEventListener('pointerup', () => { dragging3d = false; });
     canvas.addEventListener('pointercancel', () => { dragging3d = false; });
 
-    function _proj(x, y, z, rx, ry, rad) {
+    function _rotPt(x, y, z, rx, ry) {
       const cy = Math.cos(ry), sy = Math.sin(ry);
-      let x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
+      const x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
       const cx = Math.cos(rx), sx = Math.sin(rx);
-      let y1 = y * cx - z1 * sx, z2 = y * sx + z1 * cx;
-      const scale = 2.9 / (2.9 - z2);
-      return [110 + x1 * rad * scale, 110 + y1 * rad * scale, z2, scale];
+      const y1 = y * cx - z1 * sx, z2 = y * sx + z1 * cx;
+      return [x1, y1, z2];
+    }
+
+    function _proj(x, y, z, rx, ry, rad) {
+      const [x1, y1, z2] = _rotPt(x, y, z, rx, ry);
+      const scale = 2.95 / (2.95 - z2);
+      return [110 + x1 * rad * scale, 110 + y1 * rad * scale, z2, scale, x1, y1];
+    }
+
+    // Minimal local kill-switch state synced optionally with /api/v8/companion
+    let _v8Killed = false;
+    async function toggleV8KillSwitch() {
+      _v8Killed = !_v8Killed;
+      const banner = document.getElementById('v8KillBanner');
+      const pill = document.getElementById('v8SensorPill');
+      const st = document.getElementById('v8KillStatus');
+      const btn = document.getElementById('btnV8Kill');
+      if (banner) banner.classList.toggle('killed', _v8Killed);
+      if (pill) pill.innerText = _v8Killed ? 'KILLED · ALL OFF' : 'MIC:OFF · CAM:OFF';
+      if (st) st.innerText = _v8Killed ? 'All sensors cut off · Reset explicitly to re-arm' : 'Sensors stay off until enabled · No mouse drift';
+      if (btn) btn.innerText = _v8Killed ? 'Reset switch' : 'Kill switch';
+      if (_v8Killed) { isListening = false; isSpeaking = false; }
+      try {
+        await fetch(SERVER_URL + '/api/v8/companion', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: _v8Killed ? 'kill' : 'reset_kill', reason: 'apk_ui' })
+        });
+      } catch (e) {}
     }
 
     function drawFace() {
@@ -1200,96 +1327,157 @@
       micLevelTarget *= 0.90;
       pulseBoost *= 0.92;
 
-      const energy = isSpeaking ? (0.45 + 0.35 * Math.abs(Math.sin(tick * 0.22)))
-        : (isListening ? (0.28 + micLevel * 0.75) : (activeCall.active ? 0.36 : 0.08));
+      const energy = _v8Killed ? 0.0 : (
+        isSpeaking ? (0.48 + 0.35 * Math.abs(Math.sin(tick * 0.22)))
+        : (isListening ? (0.30 + micLevel * 0.75) : (activeCall.active ? 0.38 : 0.10))
+      );
       const modeTxt = document.getElementById('coreModeLabel');
       if (modeTxt) {
-        modeTxt.innerText = activeCall.active ? 'CALL LIVE' : (isListening ? 'LISTENING' : (isSpeaking ? 'SPEAKING' : 'v7.0'));
+        const deg = (((Math.round(rotY * 57.3) % 360) + 360) % 360);
+        modeTxt.innerText = _v8Killed ? 'KILLED' : (
+          activeCall.active ? 'CALL LIVE' : (isListening ? 'LISTENING' : (isSpeaking ? 'SPEAKING' : `v7.1 · ${String(deg).padStart(3,'0')}°`))
+        );
       }
 
-      if (!dragging3d) {
-        const baseSpin = isSpeaking ? 0.016 : (isListening ? 0.012 + micLevel * 0.018 : 0.0065);
+      if (!dragging3d && !_reducedMotion && !_v8Killed) {
+        const baseSpin = isSpeaking ? 0.017 : (isListening ? 0.013 + micLevel * 0.018 : 0.0068);
         velY += (baseSpin - velY) * 0.04;
-        velX += (0.0018 - velX) * 0.04;
+        velX += (0.0019 - velX) * 0.04;
         rotY += velY;
         rotX += velX;
       }
 
       ctx.clearRect(0, 0, _CS, _CS);
       const cx = 110, cy = 110;
-      const rCore = 43 + energy * 10 + pulseBoost * 6;
+      const rCore = 45 + energy * 9 + pulseBoost * 6;
 
-      // Soft ambient monochrome halo
-      const grd = ctx.createRadialGradient(cx, cy, 4, cx, cy, 94);
-      grd.addColorStop(0, `rgba(255,255,255,${0.18 + energy * 0.16})`);
-      grd.addColorStop(0.55, `rgba(255,255,255,${0.04 + energy * 0.04})`);
+      // Ambient monochrome volumetric halo
+      const grd = ctx.createRadialGradient(cx, cy, 4, cx, cy, 98);
+      grd.addColorStop(0, `rgba(255,255,255,${_v8Killed ? 0.05 : 0.20 + energy * 0.16})`);
+      grd.addColorStop(0.50, `rgba(255,255,255,${0.04 + energy * 0.04})`);
       grd.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = grd;
-      ctx.beginPath(); ctx.arc(cx, cy, 94, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx, cy, 98, 0, Math.PI * 2); ctx.fill();
 
-      // Dual counter-rotating 3D gyroscopic orbital rings
+      // Tap shockwave ripples
+      for (let i = _shockwaves.length - 1; i >= 0; i--) {
+        const sw = _shockwaves[i];
+        sw.r += 2.6; sw.a *= 0.92;
+        ctx.strokeStyle = `rgba(255,255,255,${sw.a})`;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath(); ctx.arc(cx, cy, sw.r, 0, Math.PI * 2); ctx.stroke();
+        if (sw.a < 0.03 || sw.r > 106) _shockwaves.splice(i, 1);
+      }
+
+      // Triple calibrated 3D gyroscopic gimbal rings
       const rings = [
-        { rad: 78 + energy * 6, tiltX: 1.15 + Math.sin(tick * 0.008) * 0.18, tiltY: tick * 0.012, alpha: 0.34 + energy * 0.25, w: 1.15 },
-        { rad: 64 + energy * 5, tiltX: 0.55 - Math.cos(tick * 0.009) * 0.22, tiltY: -tick * 0.016, alpha: 0.52 + energy * 0.2, w: 1.35 },
+        { rad: 82 + energy * 5, tiltX: 1.18 + Math.sin(tick * 0.008) * 0.16, tiltY: tick * 0.011, alpha: 0.26 + energy * 0.22, w: 0.95, ticks: true },
+        { rad: 69 + energy * 4, tiltX: 0.56 - Math.cos(tick * 0.009) * 0.20, tiltY: -tick * 0.015, alpha: 0.46 + energy * 0.22, w: 1.25, ticks: false },
+        { rad: 56 + energy * 3, tiltX: -0.78 + Math.sin(tick * 0.011) * 0.22, tiltY: tick * 0.019, alpha: 0.28 + energy * 0.18, w: 0.85, ticks: false },
       ];
       for (const rg of rings) {
         ctx.beginPath();
-        for (let s = 0; s <= 64; s++) {
-          const ang = (s / 64) * Math.PI * 2;
+        for (let s = 0; s <= 72; s++) {
+          const ang = (s / 72) * Math.PI * 2;
           const [px, py] = _proj(Math.cos(ang), Math.sin(ang), 0, rg.tiltX, rg.tiltY, rg.rad);
           if (s === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
         }
-        ctx.strokeStyle = `rgba(255,255,255,${rg.alpha})`;
+        ctx.strokeStyle = `rgba(255,255,255,${_v8Killed ? 0.12 : rg.alpha})`;
         ctx.lineWidth = rg.w;
         ctx.stroke();
+        if (rg.ticks) {
+          for (let t = 0; t < 12; t++) {
+            const ta = (t / 12) * Math.PI * 2;
+            const [x1, y1] = _proj(Math.cos(ta), Math.sin(ta), 0, rg.tiltX, rg.tiltY, rg.rad - 2.5);
+            const [x2, y2] = _proj(Math.cos(ta), Math.sin(ta), 0, rg.tiltX, rg.tiltY, rg.rad + 2.5);
+            ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+            ctx.strokeStyle = `rgba(255,255,255,${_v8Killed ? 0.10 : 0.42})`;
+            ctx.lineWidth = 1.0; ctx.stroke();
+          }
+        }
       }
 
-      // Reactive audio / state radial waveform ticks
-      const bars = 48;
+      // Reactive 56-bar radial precision dial waveform
+      const bars = 56;
       for (let i = 0; i < bars; i++) {
-        const a = (i / bars) * Math.PI * 2 + tick * 0.006;
-        const amp = isSpeaking
-          ? 3 + Math.abs(Math.sin(tick * 0.26 + i * 0.7)) * 12
-          : (isListening ? 2 + Math.abs(Math.sin(tick * 0.2 + i * 0.9)) * (4 + micLevel * 18) : 1.5);
-        const r0 = 88, r1 = 88 + amp;
+        const a = (i / bars) * Math.PI * 2 + tick * 0.004;
+        const amp = _v8Killed ? 1.0 : (
+          isSpeaking ? 3 + Math.abs(Math.sin(tick * 0.28 + i * 0.65)) * 12
+          : (isListening ? 2 + Math.abs(Math.sin(tick * 0.22 + i * 0.85)) * (4 + micLevel * 18) : (i % 7 === 0 ? 4.2 : 1.5))
+        );
+        const r0 = 90, r1 = 90 + amp;
         ctx.beginPath();
         ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
         ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
-        ctx.strokeStyle = `rgba(255,255,255,${isSpeaking || isListening ? 0.55 : 0.16})`;
-        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = `rgba(255,255,255,${isSpeaking || isListening ? 0.62 : (i % 7 === 0 ? 0.34 : 0.14)})`;
+        ctx.lineWidth = i % 7 === 0 ? 1.4 : 1.0;
         ctx.stroke();
       }
 
-      // 3D Geodesic Wireframe Icosahedron
+      // Depth-sorted Lambertian-lit geodesic icosahedron facets (true 3D obsidian glass feel!)
       const pVerts = _verts.map(([x, y, z]) => _proj(x, y, z, rotX, rotY, rCore));
-      ctx.lineWidth = 1.1;
+      const lightDir = [-0.42, -0.58, 0.70];
+      const sortedFaces = _faces.map((f) => {
+        const a = pVerts[f[0]], b = pVerts[f[1]], c = pVerts[f[2]];
+        const avgZ = (a[2] + b[2] + c[2]) / 3;
+        const ux = b[4] - a[4], uy = b[5] - a[5], uz = b[2] - a[2];
+        const vx = c[4] - a[4], vy = c[5] - a[5], vz = c[2] - a[2];
+        let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        nx /= nl; ny /= nl; nz /= nl;
+        const ndl = Math.max(0, nx * lightDir[0] + ny * lightDir[1] + nz * lightDir[2]);
+        return { f, a, b, c, avgZ, nz, ndl };
+      }).filter(it => it.nz > -0.15).sort((p, q) => p.avgZ - q.avgZ);
+
+      for (const it of sortedFaces) {
+        const shade = Math.min(0.28, 0.02 + it.ndl * 0.20 + energy * 0.06);
+        ctx.fillStyle = `rgba(255,255,255,${_v8Killed ? 0.02 : shade})`;
+        ctx.beginPath();
+        ctx.moveTo(it.a[0], it.a[1]);
+        ctx.lineTo(it.b[0], it.b[1]);
+        ctx.lineTo(it.c[0], it.c[1]);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Crisp geodesic wireframe edges + depth-scaled vertex nodes
+      ctx.lineWidth = 1.05;
       for (const [i, j] of _edges) {
         const a = pVerts[i], b = pVerts[j];
         const depth = (a[2] + b[2]) * 0.5;
-        const alpha = Math.max(0.14, Math.min(0.95, 0.45 + depth * 0.48 + energy * 0.18));
-        ctx.strokeStyle = `rgba(255,255,255,${alpha})`;
+        const alpha = Math.max(0.14, Math.min(0.96, 0.44 + depth * 0.48 + energy * 0.16));
+        ctx.strokeStyle = `rgba(255,255,255,${_v8Killed ? 0.16 : alpha})`;
         ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
       }
       for (const [px, py, z] of pVerts) {
-        const alpha = Math.max(0.25, Math.min(1, 0.6 + z * 0.4));
-        ctx.fillStyle = `rgba(255,255,255,${alpha})`;
-        ctx.beginPath(); ctx.arc(px, py, z > 0 ? 2.2 : 1.4, 0, Math.PI * 2); ctx.fill();
+        const alpha = Math.max(0.25, Math.min(1, 0.62 + z * 0.38));
+        ctx.fillStyle = `rgba(255,255,255,${_v8Killed ? 0.2 : alpha})`;
+        ctx.beginPath(); ctx.arc(px, py, z > 0 ? 2.3 : 1.3, 0, Math.PI * 2); ctx.fill();
       }
 
-      // Floating orbital micro-nodes
+      // Counter-rotating inner octahedron crystal (true multi-shell parallax)
+      const oVerts = _octV.map(([x, y, z]) => _proj(x, y, z, -rotX * 1.4, -rotY * 1.6, rCore * 0.54));
+      ctx.lineWidth = 0.9;
+      for (const [i, j] of _octE) {
+        const a = oVerts[i], b = oVerts[j];
+        ctx.strokeStyle = `rgba(255,255,255,${_v8Killed ? 0.12 : 0.42 + energy * 0.25})`;
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      }
+
+      // Orbital signal particles
       for (const p of _orbParticles) {
-        p.a += p.s * (isSpeaking || isListening ? 1.8 : 1);
-        const [px, py, z] = _proj(Math.cos(p.a), Math.sin(p.a) * 0.42, Math.sin(p.a) * 0.9, p.tilt, rotY * 0.2, p.r);
-        ctx.fillStyle = `rgba(255,255,255,${Math.max(0.12, 0.42 + z * 0.35)})`;
-        ctx.beginPath(); ctx.arc(px, py, z > 0 ? 1.5 : 0.9, 0, Math.PI * 2); ctx.fill();
+        if (!_reducedMotion && !_v8Killed) p.a += p.s * (isSpeaking || isListening ? 1.85 : 1);
+        const [px, py, z] = _proj(Math.cos(p.a), Math.sin(p.a) * 0.42, Math.sin(p.a) * 0.9, p.tilt, rotY * 0.22, p.r);
+        ctx.fillStyle = `rgba(255,255,255,${_v8Killed ? 0.08 : Math.max(0.12, 0.44 + z * 0.36)})`;
+        ctx.beginPath(); ctx.arc(px, py, z > 0 ? 1.55 : 0.85, 0, Math.PI * 2); ctx.fill();
       }
 
-      // Solid gleaming inner Stark core
-      const innerR = 11 + energy * 4 + Math.sin(tick * 0.08) * 1.1;
-      const ic = ctx.createRadialGradient(cx - 3, cy - 3, 1, cx, cy, innerR);
-      ic.addColorStop(0, '#FFFFFF');
-      ic.addColorStop(0.65, '#CFCFCF');
-      ic.addColorStop(1, 'rgba(255,255,255,0.08)');
+      // Solid gleaming inner machined aperture core
+      const innerR = 11.5 + energy * 4 + (_reducedMotion ? 0 : Math.sin(tick * 0.08) * 1.1);
+      const ic = ctx.createRadialGradient(cx - 3.2, cy - 3.2, 0.8, cx, cy, innerR);
+      ic.addColorStop(0, _v8Killed ? '#666666' : '#FFFFFF');
+      ic.addColorStop(0.62, _v8Killed ? '#2B2B2B' : '#CFCFCF');
+      ic.addColorStop(1, 'rgba(255,255,255,0.06)');
       ctx.fillStyle = ic;
       ctx.beginPath(); ctx.arc(cx, cy, innerR, 0, Math.PI * 2); ctx.fill();
 
