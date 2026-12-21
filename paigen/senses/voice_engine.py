@@ -1,14 +1,20 @@
 """
-PaiGen AI: High-Fidelity Neural Voice Engine
+PaiGen AI: High-Fidelity Neural Male J.A.R.V.I.S. Voice Engine
 Architect: Arjun Singh
 
-Provides dual-tier audio speech synthesis:
-1. Primary: Natural, human-like voice (gTTS with British J.A.R.V.I.S. accent 'co.uk' and Hindi 'hi')
-   played directly from volatile RAM via pygame.mixer (zero disk residue).
-2. Fallback: 100% offline Windows SAPI5 synthesizer via pyttsx3.
-3. Mobile Streamer: Exposes volatile MP3 byte synthesis for mobile phone streaming.
+Provides triple-tier fast & fluent speech synthesis:
+1. Primary: Microsoft Edge Neural TTS (`edge-tts`) — crisp British MALE
+   `en-GB-RyanNeural` at brisk fluent speed (`+18%`, pitch `-3Hz`) for English
+   (or fluent MALE `hi-IN-MadhurNeural` only when text is Devanagari Hindi).
+   Zero API keys required. Smooth full-sentence prosody played from RAM.
+2. Secondary: gTTS (if Edge TTS is unavailable).
+3. Offline Fallback: Windows SAPI5 (`pyttsx3`) selecting a male voice (David /
+   George / Mark) at fast fluent speed (`205` WPM).
+4. Mobile Streamer: Exposes volatile MP3 bytes via `/api/audio/tts` so the
+   Android APK speaks in the exact same J.A.R.V.I.S. male neural voice.
 """
 
+import asyncio
 from collections import OrderedDict
 import io
 import logging
@@ -16,11 +22,23 @@ import os
 import re
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 logger = logging.getLogger("PaiGen.Senses.VoiceEngine")
 
-# Try importing primary & fallback libraries
+# J.A.R.V.I.S. default male voice profile (override anytime via env vars)
+DEFAULT_EN_VOICE = os.getenv("PAIGEN_TTS_VOICE", "en-GB-RyanNeural").strip() or "en-GB-RyanNeural"
+DEFAULT_HI_VOICE = os.getenv("PAIGEN_TTS_HI_VOICE", "hi-IN-MadhurNeural").strip() or "hi-IN-MadhurNeural"
+DEFAULT_RATE = os.getenv("PAIGEN_TTS_RATE", "+18%").strip() or "+18%"
+DEFAULT_PITCH = os.getenv("PAIGEN_TTS_PITCH", "-3Hz").strip() or "-3Hz"
+DEFAULT_SAPI_RATE = int(os.getenv("PAIGEN_SAPI_RATE", "205") or "205")
+
+try:
+    import edge_tts
+    EDGE_TTS_OK = True
+except ImportError:
+    EDGE_TTS_OK = False
+
 try:
     import pygame
     PYGAME_OK = True
@@ -48,7 +66,6 @@ def clean_text_for_speech(raw_text: str) -> str:
     if not raw_text:
         return ""
 
-    # If <say>...</say> is present, extract strictly the spoken body and drop <meta ... />
     say_match = re.search(r"<say>([\s\S]*?)</say>", raw_text)
     if say_match:
         text = say_match.group(1)
@@ -56,19 +73,12 @@ def clean_text_for_speech(raw_text: str) -> str:
         text = re.sub(r"<meta\b[^>]*/?>", " ", raw_text)
         text = re.sub(r"</?say>", " ", text)
 
-    # Remove code blocks ```...```
     text = re.sub(r"```[\s\S]*?```", " Code omitted. ", text)
-    # Remove inline code `...`
     text = re.sub(r"`[^`]*`", "", text)
-    # Remove markdown links [text](url) -> text
     text = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", text)
-    # Remove markdown headers and emphasis
     text = re.sub(r"[#*_~>]+", " ", text)
-    # Remove URLs
     text = re.sub(r"https?://\S+", "", text)
-    # Remove emoji characters (unicode surrogates/ranges)
     text = re.sub(r"[\U00010000-\U0010ffff]", "", text)
-    # Collapse multiple spaces and newlines
     text = re.sub(r"\s+", " ", text).strip()
     return text
 
@@ -78,8 +88,23 @@ def is_devanagari(text: str) -> bool:
     return any("\u0900" <= ch <= "\u097F" for ch in text)
 
 
+def _run_edge_tts_sync(text: str, voice: str, rate: str, pitch: str) -> bytes:
+    """Runs async edge-tts Communicate cleanly in a dedicated event loop."""
+    async def _collect() -> bytes:
+        comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
+        buf = bytearray()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio":
+                data = chunk.get("data")
+                if data:
+                    buf.extend(data)
+        return bytes(buf)
+
+    return asyncio.run(_collect())
+
+
 class VoiceEngine:
-    """Singleton high-fidelity speech synthesizer for PaiGen AI."""
+    """Singleton fast & fluent MALE J.A.R.V.I.S. speech synthesizer for PaiGen AI."""
 
     _instance: Optional["VoiceEngine"] = None
     _lock = threading.Lock()
@@ -91,12 +116,14 @@ class VoiceEngine:
         self._audio_cache: "OrderedDict[str, bytes]" = OrderedDict()
         self._cache_lock = threading.Lock()
         self._voice_mode = os.getenv("PAIGEN_VOICE_MODE", "auto").strip().lower()
+        self.en_voice = DEFAULT_EN_VOICE
+        self.hi_voice = DEFAULT_HI_VOICE
+        self.rate = DEFAULT_RATE
+        self.pitch = DEFAULT_PITCH
+        self.sapi_voice_name = ""
 
         if PYGAME_OK:
             try:
-                # Pre-init with Bluetooth-optimised settings BEFORE init()
-                # 44100Hz, 16-bit signed, stereo, 2048-sample buffer
-                # This eliminates choppy/breaking audio on A2DP Bluetooth sinks
                 pygame.mixer.pre_init(frequency=44100, size=-16, channels=2, buffer=2048)
                 pygame.mixer.init()
                 pygame.mixer.music.set_volume(1.0)
@@ -107,11 +134,14 @@ class VoiceEngine:
         if PYTTSX3_OK:
             try:
                 self._sapi_engine = pyttsx3.init()
-                self._sapi_engine.setProperty("rate", 165)
-                self._sapi_engine.setProperty("volume", 0.95)
-                for v in self._sapi_engine.getProperty("voices"):
-                    if any(name in v.name.lower() for name in ("david", "george", "mark")):
-                        self._sapi_engine.setProperty("voice", v.id)
+                self._sapi_engine.setProperty("rate", DEFAULT_SAPI_RATE)
+                self._sapi_engine.setProperty("volume", 0.98)
+                voices = self._sapi_engine.getProperty("voices") or []
+                for preferred in ("george", "daniel", "ryan", "david", "mark", "guy", "male"):
+                    hit = next((v for v in voices if preferred in (v.name or "").lower()), None)
+                    if hit is not None:
+                        self._sapi_engine.setProperty("voice", hit.id)
+                        self.sapi_voice_name = hit.name
                         break
             except Exception as e:
                 logger.debug(f"pyttsx3 engine init failed: {e}")
@@ -127,48 +157,133 @@ class VoiceEngine:
     def is_speaking(self) -> bool:
         return self._is_speaking
 
-    def synthesize_mp3_bytes(self, text: str) -> Optional[bytes]:
+    def get_voice_profile(self) -> Dict[str, Any]:
+        return {
+            "engine": "edge-tts" if EDGE_TTS_OK else ("gtts" if GTTS_OK else "pyttsx3"),
+            "en_voice": self.en_voice,
+            "hi_voice": self.hi_voice,
+            "rate": self.rate,
+            "pitch": self.pitch,
+            "sapi_fallback": self.sapi_voice_name or "default",
+            "sapi_rate": DEFAULT_SAPI_RATE,
+            "gender": "male",
+            "style": "jarvis_fast_fluent_en",
+        }
+
+    def select_voice(self, text: str, voice_override: Optional[str] = None) -> str:
+        if voice_override:
+            ov = voice_override.strip()
+            if ov.lower() in ("jarvis", "male", "en", "gb", "ryan"):
+                return self.en_voice
+            if ov.lower() in ("hi", "hindi", "madhur"):
+                return self.hi_voice
+            return ov
+        return self.hi_voice if is_devanagari(text) else self.en_voice
+
+    def synthesize_mp3_bytes(
+        self,
+        text: str,
+        voice: Optional[str] = None,
+        rate: Optional[str] = None,
+        pitch: Optional[str] = None,
+    ) -> Optional[bytes]:
         """
-        Synthesizes speech into an in-memory MP3 byte buffer (with LRU RAM caching)
-        for ultra-low-latency repeat phrases and mobile streaming.
+        Synthesizes speech into an in-memory MP3 buffer (LRU cached) using
+        male British J.A.R.V.I.S. neural voice (`en-GB-RyanNeural`, fast `+18%`).
         """
         clean = clean_text_for_speech(text)
         if not clean:
             return None
 
+        target_voice = self.select_voice(clean, voice_override=voice)
+        target_rate = (rate or self.rate).strip()
+        target_pitch = (pitch or self.pitch).strip()
+        cache_key = f"{target_voice}|{target_rate}|{target_pitch}|{clean}"
+
         with self._cache_lock:
-            cached = self._audio_cache.get(clean)
+            cached = self._audio_cache.get(cache_key)
             if cached is not None:
-                self._audio_cache.move_to_end(clean)
+                self._audio_cache.move_to_end(cache_key)
                 return cached
 
-        if GTTS_OK:
+        raw: Optional[bytes] = None
+
+        # 1. Primary: Microsoft Edge Neural MALE Voice (fluent, fast, zero-key)
+        if EDGE_TTS_OK and self._voice_mode != "offline":
+            candidates = [target_voice]
+            if not is_devanagari(clean):
+                for alt in ("en-GB-ThomasNeural", "en-US-GuyNeural"):
+                    if alt not in candidates:
+                        candidates.append(alt)
+            for cand in candidates:
+                try:
+                    raw = _run_edge_tts_sync(clean, cand, target_rate, target_pitch)
+                    if raw:
+                        break
+                except Exception as e:
+                    logger.warning(f"edge-tts ({cand}) synthesis failed: {e}")
+
+        # 2. Offline MALE Fallback: Windows SAPI5 (Microsoft David Desktop) -> MP3 bytes (never female gTTS for English)
+        if not raw and self._sapi_engine and not is_devanagari(clean):
+            raw = self._synthesize_sapi_mp3_bytes(clean)
+
+        # 3. Last-resort Hindi-only fallback if Devanagari and Edge TTS failed
+        if not raw and GTTS_OK and is_devanagari(clean) and self._voice_mode != "offline":
             try:
-                lang = "hi" if is_devanagari(clean) else "en"
-                tld = "co.in" if lang == "hi" else "co.uk"  # British J.A.R.V.I.S. accent or Indian cadence
-                tts = gTTS(text=clean, lang=lang, tld=tld)
+                tts = gTTS(text=clean, lang="hi", tld="co.in")
                 fp = io.BytesIO()
                 tts.write_to_fp(fp)
                 raw = fp.getvalue()
-                if raw:
-                    with self._cache_lock:
-                        self._audio_cache[clean] = raw
-                        if len(self._audio_cache) > 96:
-                            self._audio_cache.popitem(last=False)
-                return raw
             except Exception as e:
-                logger.debug(f"gTTS byte synthesis exception: {e}")
+                logger.debug(f"gTTS Hindi fallback exception: {e}")
+
+        if raw:
+            with self._cache_lock:
+                self._audio_cache[cache_key] = raw
+                if len(self._audio_cache) > 96:
+                    self._audio_cache.popitem(last=False)
+            return raw
 
         return None
+
+    def _synthesize_sapi_mp3_bytes(self, clean: str) -> Optional[bytes]:
+        """Renders offline MALE Windows SAPI5 speech to MP3 bytes via bundled ffmpeg."""
+        if not self._sapi_engine:
+            return None
+        import subprocess
+        import tempfile
+        wav_path = ""
+        try:
+            import imageio_ffmpeg
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                wav_path = tf.name
+            with self._lock:
+                self._sapi_engine.save_to_file(clean, wav_path)
+                self._sapi_engine.runAndWait()
+            if not os.path.exists(wav_path) or os.path.getsize(wav_path) < 100:
+                return None
+            ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+            proc = subprocess.run(
+                [ffmpeg_exe, "-hide_banner", "-loglevel", "error", "-i", wav_path, "-f", "mp3", "-b:a", "96k", "pipe:1"],
+                capture_output=True,
+                timeout=15,
+            )
+            return proc.stdout if proc.returncode == 0 and proc.stdout else None
+        except Exception as e:
+            logger.debug(f"Offline SAPI5 MP3 fallback failed: {e}")
+            return None
+        finally:
+            if wav_path and os.path.exists(wav_path):
+                try:
+                    os.unlink(wav_path)
+                except OSError:
+                    pass
 
     def prefetch(self, text: str) -> None:
         """Pre-synthesizes a queued sentence in a background thread to eliminate voice gaps."""
         clean = clean_text_for_speech(text)
-        if not clean or not GTTS_OK or self._voice_mode == "fast":
+        if not clean or (not EDGE_TTS_OK and not GTTS_OK) or self._voice_mode == "fast":
             return
-        with self._cache_lock:
-            if clean in self._audio_cache:
-                return
         threading.Thread(target=self.synthesize_mp3_bytes, args=(clean,), daemon=True).start()
 
     def decode_mp3_to_pcm(
@@ -177,10 +292,7 @@ class VoiceEngine:
         target_rate: int = 16000,
         target_channels: int = 1,
     ) -> Optional[Any]:
-        """
-        Decodes in-memory MP3 bytes to a float32 NumPy array resampled & channel-matched
-        via bundled ffmpeg (zero temp files on disk) for direct Bluetooth HFP / VB-Cable routing.
-        """
+        """Decodes in-memory MP3 bytes to float32 NumPy PCM via bundled ffmpeg."""
         if not mp3_bytes:
             return None
         try:
@@ -190,20 +302,11 @@ class VoiceEngine:
 
             ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
             cmd = [
-                ffmpeg_exe,
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                "pipe:0",
-                "-f",
-                "f32le",
-                "-acodec",
-                "pcm_f32le",
-                "-ar",
-                str(int(target_rate)),
-                "-ac",
-                str(int(target_channels)),
+                ffmpeg_exe, "-hide_banner", "-loglevel", "error",
+                "-i", "pipe:0",
+                "-f", "f32le", "-acodec", "pcm_f32le",
+                "-ar", str(int(target_rate)),
+                "-ac", str(int(target_channels)),
                 "pipe:1",
             ]
             proc = subprocess.run(cmd, input=mp3_bytes, capture_output=True, timeout=15)
@@ -224,10 +327,7 @@ class VoiceEngine:
         on_start: Optional[Callable[[], None]] = None,
         on_end: Optional[Callable[[], None]] = None,
     ) -> bool:
-        """
-        Synthesizes and plays PaiGen's voice directly into a specific Windows output device
-        (such as Vivo V29 Hands-Free HF Audio, VB-Audio Virtual Cable, or 3.5mm Jack).
-        """
+        """Plays synthesized J.A.R.V.I.S. speech directly into a specific Windows output device."""
         clean = clean_text_for_speech(text)
         if not clean:
             return False
@@ -254,9 +354,7 @@ class VoiceEngine:
 
                 mp3_bytes = self.synthesize_mp3_bytes(clean)
                 if mp3_bytes:
-                    pcm = self.decode_mp3_to_pcm(
-                        mp3_bytes, target_rate=target_sr, target_channels=out_ch
-                    )
+                    pcm = self.decode_mp3_to_pcm(mp3_bytes, target_rate=target_sr, target_channels=out_ch)
                     if pcm is not None and len(pcm) > 0:
                         sd.play(pcm, samplerate=target_sr, device=int(device_index), blocking=True)
                         ok = True
@@ -271,55 +369,22 @@ class VoiceEngine:
                     pass
             return ok
 
-    # ------------------------------------------------------------------ #
-    #  Internal helpers                                                    #
-    # ------------------------------------------------------------------ #
-
     @staticmethod
     def _split_into_chunks(text: str) -> list:
-        """
-        Splits text at natural sentence/phrase boundaries so each gTTS call
-        produces a short, fully-rendered audio segment — eliminating the
-        internal codec gaps that cause choppy Bluetooth A2DP playback.
-
-        Rules (in priority order):
-          1. Split at sentence-ending punctuation followed by space: ।  .  !  ?
-          2. Split at list/phrase commas when chunk > 60 chars (Hindi)
-          3. Never return an empty chunk
-        """
-        # Devanagari danda (।) + standard sentence enders
+        """Splits overly long paragraphs at sentence boundaries for fallback TTS."""
         parts = re.split(r'(?<=[।.!?])\s+', text)
-        chunks = []
-        for part in parts:
-            part = part.strip()
-            if not part:
-                continue
-            # For longer Hindi fragments also split at comma
-            if is_devanagari(part) and len(part) > 60:
-                sub_parts = re.split(r',\s*', part)
-                for sp in sub_parts:
-                    sp = sp.strip()
-                    if sp:
-                        chunks.append(sp)
-            else:
-                chunks.append(part)
+        chunks = [p.strip() for p in parts if p.strip()]
         return chunks if chunks else [text]
 
     def _play_mp3_bytes(self, mp3_bytes: bytes) -> None:
-        """
-        Plays a raw MP3 byte buffer through pygame.mixer.music with clean
-        A2DP-safe settings and blocks until playback finishes.
-        """
+        """Plays a raw MP3 buffer through pygame.mixer with A2DP-safe flush."""
         fp = io.BytesIO(mp3_bytes)
         pygame.mixer.music.load(fp)
         pygame.mixer.music.set_volume(1.0)
         pygame.mixer.music.play()
-        # Poll at 10 ms precision — tight enough for no-gap, cheap on CPU
         while pygame.mixer.music.get_busy():
             time.sleep(0.01)
-        # Tiny trailing silence so A2DP codec has time to flush its buffer
-        # before the next chunk starts — prevents the "clipping at start" glitch
-        time.sleep(0.07)
+        time.sleep(0.06)
 
     def speak(
         self,
@@ -329,12 +394,7 @@ class VoiceEngine:
         blocking: bool = True,
         **kwargs: Any,
     ):
-        """
-        Speaks the given text out loud through the default audio device (CH
-        Bluetooth or any Windows audio sink).
-
-        If blocking=False, executes asynchronously in a daemon thread.
-        """
+        """Speaks text in fast, fluent male British J.A.R.V.I.S. voice."""
         if not blocking:
             threading.Thread(
                 target=self._speak_internal,
@@ -342,7 +402,6 @@ class VoiceEngine:
                 daemon=True,
             ).start()
             return
-
         self._speak_internal(text, on_start, on_end)
 
     def _speak_internal(
@@ -365,29 +424,25 @@ class VoiceEngine:
 
             spoke_successfully = False
 
-            # 1. Primary: Chunked Neural Audio via gTTS + pygame.mixer
-            if self._voice_mode != "fast" and GTTS_OK and self._mixer_initialized:
+            # 1. Primary: Continuous fluent Edge Neural MALE Audio (smooth prosody, no gaps)
+            if self._voice_mode not in ("fast", "offline") and (EDGE_TTS_OK or GTTS_OK) and self._mixer_initialized:
                 try:
-                    chunks = self._split_into_chunks(clean)
-                    logger.debug(f"Speaking {len(chunks)} chunk(s): {chunks}")
-
-                    # Pre-fetch all chunks into RAM before playing the first one
-                    # so network latency doesn't cause mid-sentence pauses
-                    audio_segments: list = []
-                    for chunk in chunks:
-                        raw = self.synthesize_mp3_bytes(chunk)
+                    if EDGE_TTS_OK and len(clean) <= 1200:
+                        raw = self.synthesize_mp3_bytes(clean)
                         if raw:
-                            audio_segments.append(raw)
-
-                    if audio_segments:
-                        for seg in audio_segments:
-                            self._play_mp3_bytes(seg)
-                        spoke_successfully = True
-
+                            self._play_mp3_bytes(raw)
+                            spoke_successfully = True
+                    else:
+                        chunks = self._split_into_chunks(clean)
+                        segs = [r for c in chunks if (r := self.synthesize_mp3_bytes(c))]
+                        if segs:
+                            for seg in segs:
+                                self._play_mp3_bytes(seg)
+                            spoke_successfully = True
                 except Exception as e:
-                    logger.debug(f"gTTS chunked playback failed ({e}), attempting offline fallback.")
+                    logger.debug(f"Neural playback failed ({e}), falling back to offline SAPI5.")
 
-            # 2. Offline Fallback: Windows SAPI5 via pyttsx3
+            # 2. Offline Fallback: Fast Male Windows SAPI5 via pyttsx3
             if not spoke_successfully and self._sapi_engine:
                 try:
                     self._sapi_engine.say(clean)

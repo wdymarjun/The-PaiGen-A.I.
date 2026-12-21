@@ -538,7 +538,7 @@
     let activeProjectId = null;
     let projectPollTimer = null;
     let AUTO_ASK = true;
-    let PREF_LANG = 'auto';
+    let PREF_LANG = 'en';
     let BUSY_MODE = false;
     let BUSY_TIMEOUT = 8;
     let FORWARD_NUM = '';
@@ -676,7 +676,7 @@
           if (cfg.server_url) SERVER_URL = cfg.server_url;
           CLOUD_TOKEN = cfg.cloud_token || '';
           AUTO_ASK = cfg.auto_ask_calls !== false;
-          PREF_LANG = cfg.preferred_lang || 'auto';
+          PREF_LANG = cfg.preferred_lang || 'en';
           BUSY_MODE = !!cfg.busy_mode;
           BUSY_TIMEOUT = typeof cfg.busy_timeout_sec === 'number' ? cfg.busy_timeout_sec : 8;
           FORWARD_NUM = cfg.forward_number || '';
@@ -914,29 +914,83 @@
       }
     }
 
-    // ─── 3. Audio Voice & Speech Recognition ───────────────────────────────────
-    function speakOut(text, lang, b64Audio) {
-      if (!text) return;
-      if (b64Audio && hasNative) {
-        PaiGenNative.playAudioBase64(b64Audio);
-        return;
+    // ─── 3. Audio Voice (Fast Fluent Male J.A.R.V.I.S. English) & Speech Recognition ───
+    let _activeTtsAudio = null;
+    function pickJarvisMaleBrowserVoice(lang) {
+      if (!('speechSynthesis' in window)) return null;
+      const voices = speechSynthesis.getVoices() || [];
+      const wantHi = lang === 'hi';
+      let best = null, bestScore = -1000;
+      for (const v of voices) {
+        const l = (v.lang || '').toLowerCase();
+        const n = (v.name || '').toLowerCase();
+        if (wantHi && !l.startsWith('hi')) continue;
+        if (!wantHi && !l.startsWith('en')) continue;
+        let s = 0;
+        if (!wantHi && l.includes('gb')) s += 35;
+        if (/(ryan|thomas|daniel|george|oliver|arthur|alfie|guy|mark|david|male|rjs|gbd|madhur|prabhat)/i.test(n) && !/female/i.test(n)) s += 60;
+        if (/(female|serena|kate|amy|emma|salli|zira|hazel|samantha|neerja|swara)/i.test(n)) s -= 80;
+        if (s > bestScore) { bestScore = s; best = v; }
       }
+      return best;
+    }
+
+    function speakNativeOrBrowser(text, lang) {
+      const targetLang = lang === 'hi' ? 'hi' : 'en';
       if (hasNative) {
-        PaiGenNative.speakNative(text, lang || 'hi');
+        PaiGenNative.speakNative(text, targetLang);
         return;
       }
       if ('speechSynthesis' in window) {
+        speechSynthesis.cancel();
         const u = new SpeechSynthesisUtterance(text);
-        u.lang = lang === 'hi' ? 'hi-IN' : 'en-GB';
+        u.lang = targetLang === 'hi' ? 'hi-IN' : 'en-GB';
+        u.rate = 1.22;  // Fast, fluent J.A.R.V.I.S. pace
+        u.pitch = 0.92; // Deeper confident male tone
+        const mv = pickJarvisMaleBrowserVoice(targetLang);
+        if (mv) u.voice = mv;
         u.onstart = () => { isSpeaking = true; };
         u.onend = () => { isSpeaking = false; };
         speechSynthesis.speak(u);
       }
     }
 
+    function speakOut(text, lang, b64Audio) {
+      if (!text) return;
+      const targetLang = lang === 'hi' ? 'hi' : 'en';
+      if (b64Audio && hasNative) {
+        PaiGenNative.playAudioBase64(b64Audio);
+        return;
+      }
+      // Prefer real server-side neural MALE J.A.R.V.I.S. voice (en-GB-RyanNeural +18%)
+      const clean = String(text).replace(/```[\s\S]*?```/g, '').replace(/[*#_`~>]+/g, ' ').replace(/https?:\/\/\S+/g, '').trim();
+      if (clean && SERVER_URL && SERVER_URL.startsWith('http')) {
+        try {
+          if (_activeTtsAudio) { _activeTtsAudio.pause(); _activeTtsAudio = null; }
+          const vParam = targetLang === 'hi' ? 'hi' : 'jarvis';
+          const a = new Audio(SERVER_URL.replace(/\/$/, '') + '/api/audio/tts?voice=' + vParam + '&text=' + encodeURIComponent(clean.slice(0, 700)));
+          _activeTtsAudio = a;
+          let fellBack = false;
+          const fallback = () => {
+            if (fellBack) return;
+            fellBack = true;
+            isSpeaking = false;
+            speakNativeOrBrowser(clean, targetLang);
+          };
+          a.onplay = () => { isSpeaking = true; };
+          a.onended = () => { isSpeaking = false; };
+          a.onerror = fallback;
+          const p = a.play();
+          if (p && p.catch) p.catch(fallback);
+          return;
+        } catch (e) {}
+      }
+      speakNativeOrBrowser(clean || text, targetLang);
+    }
+
     function listenMainQuery() {
       listenMode = 'main';
-      startListen(PREF_LANG === 'en' ? 'en' : 'hi');
+      startListen(PREF_LANG === 'hi' ? 'hi' : 'en');
     }
 
     function listenToCaller() {

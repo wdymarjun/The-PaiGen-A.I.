@@ -422,11 +422,11 @@ MOBILE_HTML = """<!DOCTYPE html>
       document.getElementById('statusCaption').innerText = "Connected to Arjun's Workstation";
     }
 
-    // Speech Synthesis (Streams High-Fidelity Voice or phone speech)
+    // Speech Synthesis (Streams Neural MALE J.A.R.V.I.S. Voice `en-GB-RyanNeural` or crisp male fallback)
     function speakMobile(text) {
       if (!text) return;
       const clean = text.replace(/[\\*#_`]/g, '');
-      const audioUrl = '/api/audio/tts?text=' + encodeURIComponent(clean);
+      const audioUrl = '/api/audio/tts?voice=jarvis&text=' + encodeURIComponent(clean);
       const audio = new Audio(audioUrl);
       speaking = true;
       audio.onplay = () => { speaking = true; };
@@ -435,8 +435,12 @@ MOBILE_HTML = """<!DOCTYPE html>
         if ('speechSynthesis' in window) {
           window.speechSynthesis.cancel();
           const utt = new SpeechSynthesisUtterance(clean);
-          utt.rate = 1.05;
-          utt.pitch = 1.0;
+          utt.lang = 'en-GB';
+          utt.rate = 1.22;
+          utt.pitch = 0.92;
+          const vs = window.speechSynthesis.getVoices() || [];
+          const male = vs.find(v => /en/i.test(v.lang) && /(ryan|thomas|daniel|george|guy|mark|david|male)/i.test(v.name) && !/female/i.test(v.name));
+          if (male) utt.voice = male;
           utt.onstart = () => { speaking = true; };
           utt.onend = () => { speaking = false; };
           window.speechSynthesis.speak(utt);
@@ -641,17 +645,25 @@ async def handle_telephony_calls(request: web.Request) -> web.Response:
 
 
 async def handle_tts(request: web.Request) -> web.Response:
-    """Streams synthesized MP3 audio for mobile phone playback."""
+    """Streams synthesized neural MALE J.A.R.V.I.S. MP3 audio for mobile phone playback."""
     text = request.query.get("text", "")
     if not text:
         return web.Response(status=400, text="Missing text parameter")
+    voice = request.query.get("voice") or None
+    rate = request.query.get("rate") or None
+    pitch = request.query.get("pitch") or None
     from paigen.senses.voice_engine import VoiceEngine
     engine = VoiceEngine.get_instance()
     loop = asyncio.get_event_loop()
-    mp3_data = await loop.run_in_executor(None, engine.synthesize_mp3_bytes, text)
+    mp3_data = await loop.run_in_executor(None, lambda: engine.synthesize_mp3_bytes(text, voice=voice, rate=rate, pitch=pitch))
     if not mp3_data:
         return web.Response(status=500, text="TTS synthesis unavailable")
-    return web.Response(body=mp3_data, content_type="audio/mpeg")
+    selected = engine.select_voice(text, voice_override=voice)
+    return web.Response(
+        body=mp3_data,
+        content_type="audio/mpeg",
+        headers={"X-PaiGen-Voice": selected, "X-PaiGen-Voice-Style": "jarvis-male-fast-en"},
+    )
 
 
 async def handle_audio_devices(request: web.Request) -> web.Response:

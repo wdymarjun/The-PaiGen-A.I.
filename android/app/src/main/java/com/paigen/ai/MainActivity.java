@@ -162,10 +162,79 @@ public class MainActivity extends Activity {
         );
     }
 
+    private String selectedTtsVoiceName = "default-male-en";
+
+    private void applyJarvisMaleVoice(Locale preferredLocale) {
+        if (tts == null) return;
+        try {
+            tts.setLanguage(preferredLocale);
+            tts.setSpeechRate(1.22f); // Crisp, fast, fluent J.A.R.V.I.S. cadence
+            tts.setPitch(0.92f);      // Deeper confident male tone
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+                java.util.Set<android.speech.tts.Voice> voices = tts.getVoices();
+                if (voices != null && !voices.isEmpty()) {
+                    String wantLang = preferredLocale.getLanguage();
+                    String wantCountry = preferredLocale.getCountry();
+                    android.speech.tts.Voice best = null;
+                    int bestScore = -1000;
+
+                    for (android.speech.tts.Voice v : voices) {
+                        if (v == null || v.getLocale() == null) continue;
+                        String vLang = v.getLocale().getLanguage();
+                        if (!wantLang.equalsIgnoreCase(vLang)) continue;
+
+                        String name = (v.getName() == null ? "" : v.getName()).toLowerCase(Locale.ROOT);
+                        int score = 0;
+
+                        // Prefer UK British English (J.A.R.V.I.S.), then US/IN English
+                        if (wantCountry.equalsIgnoreCase(v.getLocale().getCountry())) score += 40;
+                        else if ("GB".equalsIgnoreCase(v.getLocale().getCountry())) score += 35;
+                        else if ("US".equalsIgnoreCase(v.getLocale().getCountry())) score += 15;
+                        else if ("IN".equalsIgnoreCase(v.getLocale().getCountry())) score += 12;
+
+                        // Strong preference for known Google/Android/Samsung MALE voices
+                        if (name.contains("male") && !name.contains("female")) score += 60;
+                        if (name.contains("rjs") || name.contains("gbd") || name.contains("gbb")
+                                || name.contains("ryan") || name.contains("thomas") || name.contains("daniel")
+                                || name.contains("george") || name.contains("oliver") || name.contains("arthur")
+                                || name.contains("alfie") || name.contains("guy") || name.contains("mark")
+                                || name.contains("david") || name.contains("iom") || name.contains("tpd")
+                                || name.contains("prabhat") || name.contains("rishi") || name.contains("madhur")) {
+                            score += 55;
+                        }
+                        // Deprioritize known female tokens
+                        if (name.contains("female") || name.contains("sfg") || name.contains("tpc")
+                                || name.contains("iol") || name.contains("gba") || name.contains("gbc")
+                                || name.contains("serena") || name.contains("kate") || name.contains("amy")
+                                || name.contains("emma") || name.contains("salli") || name.contains("neerja")) {
+                            score -= 80;
+                        }
+                        // Prefer higher quality & low latency
+                        score += v.getQuality() / 100;
+                        if (!v.isNetworkConnectionRequired()) score += 5;
+
+                        if (score > bestScore) {
+                            bestScore = score;
+                            best = v;
+                        }
+                    }
+
+                    if (best != null) {
+                        tts.setVoice(best);
+                        selectedTtsVoiceName = best.getName();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private void initTts() {
         tts = new TextToSpeech(this, status -> {
             if (status == TextToSpeech.SUCCESS) {
                 ttsReady = true;
+                applyJarvisMaleVoice(Locale.UK);
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     @Override
                     public void onStart(String utteranceId) {
@@ -579,10 +648,14 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void speakNative(String text, String lang) {
             if (!ttsReady || text == null || text.isEmpty()) return;
-            Locale loc = "hi".equals(lang) ? new Locale("hi", "IN") : Locale.UK;
-            tts.setLanguage(loc);
-            tts.setSpeechRate(1.02f);
+            Locale loc = "hi".equalsIgnoreCase(lang) ? new Locale("hi", "IN") : Locale.UK;
+            applyJarvisMaleVoice(loc);
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "paigen_" + System.currentTimeMillis());
+        }
+
+        @JavascriptInterface
+        public String getTtsVoiceInfo() {
+            return selectedTtsVoiceName + " (rate=1.22, pitch=0.92, male=en-GB)";
         }
 
         @JavascriptInterface
