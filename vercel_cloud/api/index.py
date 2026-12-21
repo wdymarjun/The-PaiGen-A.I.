@@ -924,13 +924,14 @@ class handler(BaseHTTPRequestHandler):
                 self._send_json({"status": "error", "message": "Missing text"}, status=400)
                 return
             voice_ov = ((qs.get("voice") or [""])[0]).strip().lower()
-            rate_ov = ((qs.get("rate") or [""])[0]).strip() or "+18%"
-            pitch_ov = ((qs.get("pitch") or [""])[0]).strip() or "-3Hz"
+            rate_ov = ((qs.get("rate") or [""])[0]).strip() or "+16%"
+            pitch_ov = ((qs.get("pitch") or [""])[0]).strip() or "-2Hz"
             has_deva = any("\u0900" <= c <= "\u097F" for c in text)
-            if voice_ov in ("hi", "hindi", "madhur") or (has_deva and voice_ov not in ("jarvis", "male", "en", "gb", "ryan")):
+            if voice_ov == "madhur":
                 target_voice = "hi-IN-MadhurNeural"
             else:
-                target_voice = "en-GB-RyanNeural"
+                # Unified J.A.R.V.I.S. multilingual male voice (identical timbre for EN, Hinglish & Hindi!)
+                target_voice = "en-AU-WilliamMultilingualNeural"
 
             # Fast RAM LRU cache for repeated phrases/greetings (<2ms)
             global _CLOUD_TTS_CACHE
@@ -949,7 +950,7 @@ class handler(BaseHTTPRequestHandler):
                 import edge_tts as _edge_tts
 
                 # Stream MP3 frames immediately via chunked HTTP response (~250-450ms TTFB!)
-                candidates = [target_voice] if has_deva else [target_voice, "en-GB-ThomasNeural", "en-US-GuyNeural"]
+                candidates = [target_voice, "en-US-BrianMultilingualNeural", "en-US-AndrewMultilingualNeural"]
                 headers_sent = False
                 full_buf = bytearray()
 

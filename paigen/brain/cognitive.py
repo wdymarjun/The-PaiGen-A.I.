@@ -61,9 +61,36 @@ class CognitiveBrain:
     ):
         self.model_name = model_name
         self.ollama_base_url = ollama_base_url
+        self.keep_alive = os.getenv("PAIGEN_OLLAMA_KEEP_ALIVE", "60m")
         self.db = db_store or SQLiteWALStore()
         self.retriever = retriever or LocalKnowledgeRetriever()
         self._session_started_ts = time.time()
+
+    def prewarm_async(self) -> None:
+        """Silently pins the local model in GPU VRAM at startup so first turn skips the 8–13s cold load."""
+        import threading
+
+        def _warm():
+            payload = {
+                "model": self.model_name,
+                "stream": False,
+                "keep_alive": self.keep_alive,
+                "messages": [{"role": "user", "content": "ok"}],
+                "options": {"num_ctx": 2048, "num_predict": 1},
+            }
+            req = urllib.request.Request(
+                f"{self.ollama_base_url}/api/chat",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    resp.read()
+            except Exception:
+                pass
+
+        threading.Thread(target=_warm, daemon=True, name="paigen-ollama-prewarm").start()
 
     def apply_active_user_overrides(self, ctx: TelemetryContext):
         """
@@ -278,12 +305,10 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
             return ""
         if any(p in low for p in ("[channel: call]", "lock pc", "mute pc", "open chrome", "kya haal")):
             return ""
-        question_cues = (
-            "?", "who is", "who was", "what is", "what are", "where is", "when did",
-            "why is", "why did", "how does", "how do", "explain ", "define ",
-            "tell me about", "wikipedia", "wiki ", "history of", "kya hai", "kaun hai", "kaun tha",
-        )
-        if not any(cue in low for cue in question_cues):
+        # Only hit live Wikipedia network when the user explicitly requests encyclopedic lookup
+        # (prevents 1.5s blocking stall on normal fast voice/chat questions!)
+        explicit_wiki_cues = ("wikipedia", "wiki ", "look up ", "history of ", "search wiki")
+        if not any(cue in low for cue in explicit_wiki_cues):
             return ""
         try:
             from concurrent.futures import ThreadPoolExecutor
@@ -469,13 +494,13 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
 
     @staticmethod
     def _select_inference_options(user_input: str, ctx: TelemetryContext) -> Dict[str, Union[int, float]]:
-        """Dynamically allocates token budget and context depth instead of a flat 180-token cap."""
+        """Flash-tuned context/token allocation: keeps everyday turns fast like Gemini Flash."""
         low = (user_input or "").lower()
         if "[channel: call]" in low:
-            return {"temperature": 0.12, "top_p": 0.75, "num_predict": 180, "num_ctx": 4096}
+            return {"temperature": 0.12, "top_p": 0.75, "num_predict": 140, "num_ctx": 2048}
         if CognitiveBrain._is_complex_reasoning_query(user_input):
-            return {"temperature": 0.14 if ctx.is_deep_focus else 0.18, "top_p": 0.82, "num_predict": 1200, "num_ctx": 8192}
-        return {"temperature": 0.14 if ctx.is_deep_focus else 0.16, "top_p": 0.82, "num_predict": 512, "num_ctx": 4096}
+            return {"temperature": 0.14 if ctx.is_deep_focus else 0.18, "top_p": 0.82, "num_predict": 960, "num_ctx": 4096}
+        return {"temperature": 0.14 if ctx.is_deep_focus else 0.16, "top_p": 0.80, "num_predict": 320, "num_ctx": 2048}
 
     def _try_frontier_escalation(self, messages: List[Dict[str, str]], user_input: str) -> str:
         """
@@ -601,10 +626,31 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
         return "\n".join(parts)
 
     def _prepare_messages(self, user_input: str, ctx: TelemetryContext) -> List[Dict[str, str]]:
-        """Constructs complete prompt stack with dynamic telemetry, RAG memory, and channel tagging."""
+        """Constructs prompt stack; uses ultra-compact Flash path for everyday fast chat/voice turns."""
         self.db.get_or_create_session(ctx.session_id)
         paired_history = self.db.get_session_turn_pairs(ctx.session_id, max_pairs=3)
         self.db.add_message(ctx.session_id, "user", user_input)
+
+        use_flash = (
+            os.getenv("PAIGEN_FLASH_PROMPT", "1") == "1"
+            and not self._is_complex_reasoning_query(user_input)
+            and "[CHANNEL: CALL]" not in (user_input or "")
+            and "[LIVE CAMERA" not in (user_input or "").upper()
+            and "[Live Screen" not in (user_input or "")
+        )
+        if use_flash:
+            self.apply_active_user_overrides(ctx)
+            lang_lock = self._build_language_lock(user_input)
+            system_prompt = (
+                "You are PaiGen AI, Arjun Singh's crisp, local J.A.R.V.I.S.-style assistant. "
+                "Reply immediately, accurately, and concisely in the user's exact language/script. Zero filler. "
+                "Never invent unseen files, live stats, or private banking/UPI data."
+            )
+            messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
+            for rec in paired_history[-4:]:
+                messages.append({"role": rec.role, "content": rec.content})
+            messages.append({"role": "user", "content": f"{lang_lock}\n{user_input}".strip()})
+            return messages
 
         system_prompt = self.build_dynamic_system_prompt(ctx, user_query=user_input)
         state_block = self._compile_human_state_block(user_input, ctx)
@@ -737,7 +783,7 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
             or "[live camera & mic" in low_in
             or any(v in low_in for v in ("in my hand", "on my screen", "look at me", "my face", "behind me", "looking at"))
         )
-        research_keywords = ("search", "wiki", "look up", "find", "who was", "what is", "remember", "learn", "latest", "benchmark")
+        research_keywords = ("search ", "wiki ", "wikipedia", "look up", "latest ")
         if not is_live_perception and any(w in low_in for w in research_keywords):
             try:
                 from paigen.brain.autolearner import ask_paigen
@@ -771,6 +817,7 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
             "model": self.model_name,
             "messages": messages,
             "stream": False,
+            "keep_alive": self.keep_alive,
             "options": options,
         }
 
@@ -858,7 +905,7 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
             or "[live camera & mic" in low_in
             or any(v in low_in for v in ("in my hand", "on my screen", "look at me", "my face", "behind me", "looking at"))
         )
-        research_keywords = ("search", "wiki", "look up", "find", "who was", "what is", "remember", "learn", "latest", "benchmark")
+        research_keywords = ("search ", "wiki ", "wikipedia", "look up", "latest ")
         if not is_live_perception and any(w in low_in for w in research_keywords):
             try:
                 from paigen.brain.autolearner import ask_paigen
@@ -890,6 +937,7 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
             "model": self.model_name,
             "messages": messages,
             "stream": True,
+            "keep_alive": self.keep_alive,
             "options": self._select_inference_options(user_input, ctx),
         }
 

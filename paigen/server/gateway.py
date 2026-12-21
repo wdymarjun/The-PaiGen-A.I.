@@ -1893,6 +1893,10 @@ def create_gateway_app() -> web.Application:
 def start_server(host: str = "0.0.0.0", port: int = 8765):
     """Starts the standalone PaiGen Mobile Gateway."""
     port = int(os.getenv("PAIGEN_GATEWAY_PORT", str(port)))
+    try:
+        controller.brain.prewarm_async()
+    except Exception:
+        pass
     app = create_gateway_app()
     local_ip = get_local_ip()
     print(f"\n{'='*70}")

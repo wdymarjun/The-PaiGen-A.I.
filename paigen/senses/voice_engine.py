@@ -26,12 +26,13 @@ from typing import Any, Callable, Dict, Optional
 
 logger = logging.getLogger("PaiGen.Senses.VoiceEngine")
 
-# J.A.R.V.I.S. default male voice profile (override anytime via env vars)
-DEFAULT_EN_VOICE = os.getenv("PAIGEN_TTS_VOICE", "en-GB-RyanNeural").strip() or "en-GB-RyanNeural"
-DEFAULT_HI_VOICE = os.getenv("PAIGEN_TTS_HI_VOICE", "hi-IN-MadhurNeural").strip() or "hi-IN-MadhurNeural"
-DEFAULT_RATE = os.getenv("PAIGEN_TTS_RATE", "+18%").strip() or "+18%"
-DEFAULT_PITCH = os.getenv("PAIGEN_TTS_PITCH", "-3Hz").strip() or "-3Hz"
+# Unified J.A.R.V.I.S. Multilingual MALE voice profile (SAME voice, pitch & cadence for EN + HI!)
+DEFAULT_EN_VOICE = os.getenv("PAIGEN_TTS_VOICE", "en-AU-WilliamMultilingualNeural").strip() or "en-AU-WilliamMultilingualNeural"
+DEFAULT_HI_VOICE = os.getenv("PAIGEN_TTS_HI_VOICE", DEFAULT_EN_VOICE).strip() or DEFAULT_EN_VOICE
+DEFAULT_RATE = os.getenv("PAIGEN_TTS_RATE", "+16%").strip() or "+16%"
+DEFAULT_PITCH = os.getenv("PAIGEN_TTS_PITCH", "-2Hz").strip() or "-2Hz"
 DEFAULT_SAPI_RATE = int(os.getenv("PAIGEN_SAPI_RATE", "205") or "205")
+MULTILINGUAL_MALE_FALLBACKS = ("en-US-BrianMultilingualNeural", "en-US-AndrewMultilingualNeural")
 
 try:
     import edge_tts
@@ -169,17 +170,19 @@ class VoiceEngine:
             "sapi_fallback": self.sapi_voice_name or "default",
             "sapi_rate": DEFAULT_SAPI_RATE,
             "gender": "male",
-            "style": "jarvis_fast_fluent_en",
+            "unified_bilingual": self.en_voice == self.hi_voice,
+            "style": "jarvis_unified_multilingual_male",
         }
 
     def select_voice(self, text: str, voice_override: Optional[str] = None) -> str:
         if voice_override:
             ov = voice_override.strip()
-            if ov.lower() in ("jarvis", "male", "en", "gb", "ryan"):
+            if ov.lower() in ("jarvis", "male", "en", "gb", "ryan", "william", "hi", "hindi", "auto"):
                 return self.en_voice
-            if ov.lower() in ("hi", "hindi", "madhur"):
-                return self.hi_voice
+            if ov.lower() == "madhur":
+                return "hi-IN-MadhurNeural"
             return ov
+        # Always keep the EXACT SAME multilingual male voice identity for English, Hinglish & Hindi!
         return self.hi_voice if is_devanagari(text) else self.en_voice
 
     def interrupt(self) -> None:
@@ -240,10 +243,9 @@ class VoiceEngine:
                 return
 
         candidates = [target_voice]
-        if not is_devanagari(clean):
-            for alt in ("en-GB-ThomasNeural", "en-US-GuyNeural"):
-                if alt not in candidates:
-                    candidates.append(alt)
+        for alt in MULTILINGUAL_MALE_FALLBACKS:
+            if alt not in candidates:
+                candidates.append(alt)
 
         for cand in candidates:
             buf = bytearray()
@@ -315,10 +317,9 @@ class VoiceEngine:
             # 1. Primary: Microsoft Edge Neural MALE Voice (fluent, fast, zero-key)
             if EDGE_TTS_OK and self._voice_mode != "offline":
                 candidates = [target_voice]
-                if not is_devanagari(clean):
-                    for alt in ("en-GB-ThomasNeural", "en-US-GuyNeural"):
-                        if alt not in candidates:
-                            candidates.append(alt)
+                for alt in MULTILINGUAL_MALE_FALLBACKS:
+                    if alt not in candidates:
+                        candidates.append(alt)
                 for cand in candidates:
                     try:
                         raw = _run_edge_tts_sync(clean, cand, target_rate, target_pitch)

@@ -1784,6 +1784,7 @@ class PaiGenApp:
             pass
 
     def _start_threads(self):
+        brain.prewarm_async()
         threads = [_tts_worker, _camera_worker, _mic_worker, _brain_worker, _telephony_call_listener]
         if AUDIO_TRANSIENT_OK:
             threads.append(_acoustic_clap_worker)
