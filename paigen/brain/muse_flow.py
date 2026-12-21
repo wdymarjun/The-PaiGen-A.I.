@@ -406,6 +406,9 @@ class MuseFlowEngine:
             "daily briefing", "morning brief", "evening wrap", "what's on my plate",
             "pending draft", "pending approval", "approval queue", "approve draft", "reject draft",
             "my tasks", "show tasks", "my schedule", "my agenda", "complete task", "done task",
+            "who am i", "my profile", "about me", "git digest", "build in public",
+            "daily drill", "dsa drill", "apm case", "coach me",
+            "publish draft", "post draft", "comment on linkedin", "comment on x", "type draft", "type comment",
         )
         if any(c in low for c in executive_cues):
             return MuseMode.EXECUTIVE

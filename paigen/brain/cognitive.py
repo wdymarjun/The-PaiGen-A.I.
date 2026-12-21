@@ -626,7 +626,10 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
             if recalled:
                 messages.append({"role": "system", "content": f"[AUTONOMOUSLY LEARNED CONTEXT]\n{recalled}"})
             try:
-                from paigen.brain.owner_hub import OwnerHub
+                from paigen.brain.owner_hub import OwnerHub, load_user_profile_md
+                profile_md = load_user_profile_md(1150)
+                if profile_md:
+                    messages.append({"role": "system", "content": f"[VERIFIED OWNER PROFILE]\n{profile_md}"})
                 owner_ctx = OwnerHub.get_instance().get_context_snapshot()
                 if owner_ctx:
                     messages.append({"role": "system", "content": owner_ctx})

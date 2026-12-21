@@ -32,21 +32,37 @@ import urllib.parse
 
 logger = logging.getLogger("PaiGen.Brain.OwnerHub")
 
-VALID_PLATFORMS = frozenset({"linkedin", "x", "email", "whatsapp", "instagram", "generic"})
+VALID_PLATFORMS = frozenset({"linkedin", "linkedin_comment", "x", "x_reply", "email", "whatsapp", "instagram", "generic"})
 VALID_CATEGORIES = frozenset({"work", "personal", "social", "health", "finance", "admin"})
 VALID_PRIORITIES = frozenset({"critical", "high", "normal", "low"})
 PRIORITY_ORDER = {"critical": 0, "high": 1, "normal": 2, "low": 3}
 
+USER_PROFILE_PATH = Path(__file__).resolve().parents[2] / "config" / "user_profile.md"
+
 DEFAULT_PREFERENCES: Dict[str, str] = {
     "owner_name": "Arjun Singh",
-    "role": "Builder & AI Engineer",
-    "voice_style": "sharp, honest, practical, zero corporate fluff, concise",
-    "linkedin_tone": "insightful builder storytelling with clear hook, 3 concrete takeaways, and authentic question at the end",
-    "x_tone": "punchy, high-signal, first-principles, under 280 chars per post, zero hashtag spam",
+    "handles": "wdymarjun, veeranshu",
+    "role": "1st-year B.Tech CSE (RIET Jaipur / RTU) • 3x Hackathon Team Leader • Builder",
+    "stack": "Python, C/C++, Lua/Roblox, Vercel/Render, Android APK, Ollama/QLoRA",
+    "voice_style": "direct, analytical, engineering-grade, Senior SWE + Google Staff PM lens, zero fluff or hype",
+    "linkedin_tone": "authentic builder storytelling rooted in real commits, concrete engineering trade-offs, and sharp product insight; max 3 hashtags",
+    "x_tone": "punchy, high-signal, first-principles, under 260 chars per post, zero cringe hashtags",
     "focus_hours": "09:30-13:00, 15:00-18:30",
     "sleep_target": "23:30",
-    "priorities": "PaiGen AI engineering, deep work, health & consistent shipping",
+    "priorities": "RTU Sem 1 exams (Python, C, calculus/matrices, physics), Python internals + DSA, ₹40k-₹50k/mo internship in 4-6 months",
+    "long_term_goal": "Google Associate Product Manager (APM) / Product Manager",
 }
+
+
+def load_user_profile_md(max_chars: int = 1800) -> str:
+    """Loads Arjun Singh's canonical identity profile from `config/user_profile.md`."""
+    try:
+        if USER_PROFILE_PATH.exists():
+            txt = USER_PROFILE_PATH.read_text(encoding="utf-8").strip()
+            return txt[:max_chars]
+    except Exception:
+        pass
+    return ""
 
 
 def _now_iso() -> str:
@@ -104,11 +120,14 @@ def format_for_platform(platform: str, body: str) -> Tuple[str, List[str]]:
     """Normalizes draft text and enforces platform character/thread constraints."""
     plat = (platform or "generic").lower().strip()
     clean = (body or "").strip().replace("\r\n", "\n")
-    if plat == "x":
+    if plat in ("x", "x_reply"):
         thread = split_x_thread(clean, limit=280)
         return (thread[0] if thread else ""), thread
     if plat == "linkedin":
         trimmed = clean[:2980].rstrip()
+        return trimmed, ([trimmed] if trimmed else [])
+    if plat == "linkedin_comment":
+        trimmed = clean[:1200].rstrip()
         return trimmed, ([trimmed] if trimmed else [])
     if plat == "instagram":
         trimmed = clean[:2180].rstrip()
@@ -527,7 +546,9 @@ class OwnerHub:
         tone_key = "linkedin_tone" if plat == "linkedin" else ("x_tone" if plat == "x" else "voice_style")
         platform_rules = {
             "linkedin": "Write natural human LinkedIn copy: 1 punchy hook line, 2-3 short conversational takeaways, 1 closing question, max 3 hashtags. Under 1200 chars.",
+            "linkedin_comment": "Write a sharp, authentic 1-2 sentence LinkedIn comment adding real engineering or product insight. Never say 'Great post!'. No hashtags.",
             "x": "Write natural human X/Twitter copy (single punchy post or short numbered thread). Each post MUST be crisp, authentic, under 250 chars, zero cringe hashtags.",
+            "x_reply": "Write a crisp 1-2 sentence X/Twitter reply under 240 chars adding one real insight or sharp question. Zero hype.",
             "email": "Write a concise, clear, polite email body only (no greeting fluff, crisp ask at the end).",
             "whatsapp": "Write a short, warm, direct WhatsApp message (1-3 sentences).",
             "instagram": "Write a short authentic Instagram caption with max 4 relevant hashtags.",
@@ -838,5 +859,97 @@ class OwnerHub:
             prefs = self.get_preferences()
             lines = ["**Owner Voice & Life Preferences:**"] + [f"- **{k}:** {v}" for k, v in prefs.items()]
             return {"action": "owner_preferences", "reply": "\n".join(lines), "data": prefs}
+
+        # 11. Owner Identity ("who am i" / "my profile")
+        if re.search(r"\b(who\s+am\s+i|about\s+me|my\s+profile|tell\s+me\s+about\s+myself)\b", low):
+            md = load_user_profile_md(1800)
+            if md:
+                return {"action": "owner_profile", "reply": md, "data": {"profile_path": str(USER_PROFILE_PATH)}}
+            prefs = self.get_preferences()
+            return {"action": "owner_profile", "reply": f"{prefs.get('owner_name')} — {prefs.get('role')}", "data": prefs}
+
+        # 12. Git Digest & Build-in-Public Post Generator
+        if re.search(r"\b(git\s+digest|recent\s+commits|build\s+in\s+public|commits?\s+(?:to|into)\s+(?:a\s+)?linkedin)\b", low):
+            from paigen.tools.git_digest import collect_git_digest, build_public_post_brief
+            digest = collect_git_digest()
+            if not digest.get("ok"):
+                return {"action": "owner_git_digest", "reply": digest.get("error", "Git digest unavailable."), "data": digest}
+            if "linkedin" in low or "build in public" in low or "post" in low:
+                brief = build_public_post_brief(digest)
+                draft = self.draft_social_post("linkedin", topic=brief, llm_caller=llm_caller)
+                return {
+                    "action": "owner_git_build_in_public",
+                    "reply": f"{digest['summary_text']}\n\n**Staged Build-in-Public LinkedIn Draft #{draft['id']}** (`pending_approval`):\n\n{draft['body']}\n\nReply `approve draft {draft['id']}` to mark ready.",
+                    "data": {"digest": digest, "draft": draft},
+                }
+            return {"action": "owner_git_digest", "reply": digest["summary_text"], "data": digest}
+
+        # 13. Daily Engineering / DSA / Google APM Coaching Drill
+        if re.search(r"\b(daily\s+drill|dsa\s+drill|apm\s+case|product\s+case|coach\s+me|study\s+plan)\b", low):
+            from paigen.tools.skill_coach import format_daily_coaching_plan
+            plan_txt = format_daily_coaching_plan()
+            return {"action": "owner_skill_coach", "reply": plan_txt, "data": {"plan": plan_txt}}
+
+        # 14. HITL Official LinkedIn Publishing (ONLY after explicit approve draft <id>!)
+        pub_m = re.match(r"^(?:publish|post)\s+(?:draft\s+)?#?(\d+)(?:\s+(?:to|on)\s+linkedin)?$", raw, re.IGNORECASE)
+        if pub_m:
+            did = int(pub_m.group(1))
+            try:
+                draft = self.get_draft(did)
+            except KeyError as exc:
+                return {"action": "owner_linkedin_publish", "reply": str(exc), "data": None}
+            if draft["status"] != "approved_ready":
+                return {
+                    "action": "owner_linkedin_publish",
+                    "reply": f"Blocked by MuseSentinel HITL gate: Draft #{did} is `{draft['status']}`. Run `approve draft {did}` first before publishing.",
+                    "data": draft,
+                }
+            from paigen.tools.linkedin_publisher import LinkedInPublisher
+            pub_res = LinkedInPublisher().publish_post(draft["body"], hitl_approved=True)
+            if pub_res.get("status") == "published":
+                self.decide_draft(did, "posted", note=f"urn={pub_res.get('post_urn', '')}")
+                return {"action": "owner_linkedin_publish", "reply": f"Published Draft #{did} via official LinkedIn Posts API (`{pub_res.get('post_urn', '')}`).", "data": pub_res}
+            return {
+                "action": "owner_linkedin_publish",
+                "reply": f"{pub_res.get('message') or pub_res.get('error')}\nSafe Compose Link: {pub_res.get('compose_url', draft.get('compose_url', ''))}",
+                "data": pub_res,
+            }
+
+        # 15. Hover / Switch Screen & Draft Comment Under Visible LinkedIn or X Post (NEVER auto-submits!)
+        cmt_m = re.search(r"\b(?:hover|switch|read|comment|reply)\b.*\b(linkedin|x|twitter)\b|\b(linkedin|x|twitter)\s+comment\b", low)
+        if cmt_m and ("comment" in low or "reply" in low):
+            plat = (cmt_m.group(1) or cmt_m.group(2) or "linkedin").lower()
+            from paigen.tools.social_copilot import MuseSocialCopilot
+            res = MuseSocialCopilot.inspect_and_draft_comment(plat, owner_hub=self, llm_caller=llm_caller, switch_screen=True)
+            if not res.get("ok"):
+                return {"action": "owner_social_comment", "reply": res.get("error", "Could not inspect post on screen."), "data": res}
+            d = res["draft"]
+            return {
+                "action": "owner_social_comment",
+                "reply": (
+                    f"**Staged {d['platform'].upper()} Draft #{d['id']}** (`pending_approval` — nothing auto-submitted):\n\n"
+                    f"{d['body']}\n\n"
+                    f"Reply `approve draft {d['id']}` then `type draft {d['id']}` to type it into the focused comment box without pressing Post."
+                ),
+                "data": res,
+            }
+
+        # 16. Type Approved Draft Into Focused Comment Box (NEVER presses Enter/Post!)
+        type_m = re.match(r"^type\s+(?:draft|comment|reply)\s+#?(\d+)$", raw, re.IGNORECASE)
+        if type_m:
+            did = int(type_m.group(1))
+            try:
+                draft = self.get_draft(did)
+            except KeyError as exc:
+                return {"action": "owner_type_draft", "reply": str(exc), "data": None}
+            from paigen.tools.social_copilot import MuseSocialCopilot
+            tr = MuseSocialCopilot.type_approved_draft(draft, auto_submit=False)
+            if tr.get("ok"):
+                return {
+                    "action": "owner_type_draft",
+                    "reply": f"Typed approved Draft #{did} ({tr['chars_typed']} chars) into the focused input box. Review and click Post/Enter yourself (auto-submit disabled for account safety).",
+                    "data": tr,
+                }
+            return {"action": "owner_type_draft", "reply": tr.get("error", "Could not type draft."), "data": tr}
 
         return None
