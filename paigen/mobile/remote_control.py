@@ -993,6 +993,52 @@ class RemotePCController:
                     "details": sub,
                 }
 
+            # Smart Web / YouTube / Maps / Social URL Launcher (zero shell injection)
+            try:
+                import urllib.parse as _up
+                import webbrowser as _wb
+                _clean_cmd = re.sub(r"\s+(?:on|in)\s+(?:my\s+)?(?:pc|laptop|computer)\s*$", "", q_clean, flags=re.IGNORECASE).strip()
+                yt_m = re.match(r"^(?:search\s+(?:on\s+)?youtube\s+(?:for\s+)?|youtube\s+(?:search\s+)?(?:for\s+)?|play\s+)(.+?)(?:\s+on\s+youtube)?$", _clean_cmd, re.IGNORECASE)
+                if yt_m and ("youtube" in _clean_cmd.lower() or _clean_cmd.lower().startswith("play ")):
+                    yt_q = yt_m.group(1).strip()
+                    if yt_q and "music" != yt_q.lower() and not _clean_cmd.lower().startswith("play pause"):
+                        url = f"https://www.youtube.com/results?search_query={_up.quote_plus(yt_q)}"
+                        _wb.open(url)
+                        return {"status": "success", "reply": f"Searching YouTube for '{yt_q}' on your PC, sir.", "action": "pc_youtube_search", "url": url}
+                web_m = re.match(r"^(?:search\s+(?:the\s+)?(?:web|google|internet)\s+(?:for\s+)?|google\s+)(.+)$", _clean_cmd, re.IGNORECASE)
+                if web_m:
+                    wq = web_m.group(1).strip()
+                    if wq:
+                        url = f"https://www.google.com/search?q={_up.quote_plus(wq)}"
+                        _wb.open(url)
+                        return {"status": "success", "reply": f"Searching Google for '{wq}' on your PC, sir.", "action": "pc_web_search", "url": url}
+                map_m = re.match(r"^(?:search\s+maps\s+(?:for\s+)?|find\s+on\s+maps\s+)(.+)$", _clean_cmd, re.IGNORECASE)
+                if map_m:
+                    mq = map_m.group(1).strip()
+                    if mq:
+                        url = f"https://www.google.com/maps/search/?api=1&query={_up.quote_plus(mq)}"
+                        _wb.open(url)
+                        return {"status": "success", "reply": f"Searching Maps for '{mq}' on your PC, sir.", "action": "pc_maps_search", "url": url}
+                site_map = {
+                    "youtube": "https://www.youtube.com",
+                    "yt": "https://www.youtube.com",
+                    "linkedin": "https://www.linkedin.com",
+                    "x": "https://x.com",
+                    "twitter": "https://x.com",
+                    "github": "https://github.com",
+                    "gmail": "https://mail.google.com",
+                    "instagram": "https://www.instagram.com",
+                    "chatgpt": "https://chatgpt.com",
+                }
+                open_site_m = re.match(r"^(?:open|launch)\s+(youtube|yt|linkedin|x|twitter|github|gmail|instagram|chatgpt)$", _clean_cmd, re.IGNORECASE)
+                if open_site_m:
+                    site_key = open_site_m.group(1).lower()
+                    url = site_map[site_key]
+                    _wb.open(url)
+                    return {"status": "success", "reply": f"Opening {open_site_m.group(1)} on your PC, sir.", "action": "pc_open_site", "url": url}
+            except Exception as exc:
+                logger.debug("PC web/YouTube launcher skipped: %s", exc)
+
             op_trace: List[str] = []
             desktop_reply = DesktopController.execute_command(
                 q_clean,

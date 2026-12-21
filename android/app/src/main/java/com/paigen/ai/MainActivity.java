@@ -8,6 +8,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.hardware.camera2.CameraManager;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
@@ -28,6 +30,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -36,6 +39,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
@@ -862,6 +866,246 @@ public class MainActivity extends Activity {
             if (!Settings.canDrawOverlays(MainActivity.this)) {
                 Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()));
                 startActivity(i);
+            }
+        }
+
+        @JavascriptInterface
+        public String openPhoneApp(String appQuery) {
+            if (appQuery == null || appQuery.trim().isEmpty()) {
+                return "{\"ok\":false,\"message\":\"App name is empty.\"}";
+            }
+            String raw = appQuery.trim().toLowerCase(Locale.ROOT);
+            try {
+                // Direct system settings intents
+                if (raw.contains("wifi") || raw.contains("wi-fi")) {
+                    startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    return "{\"ok\":true,\"message\":\"Opening Wi-Fi settings on your phone.\"}";
+                }
+                if (raw.contains("bluetooth")) {
+                    startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    return "{\"ok\":true,\"message\":\"Opening Bluetooth settings on your phone.\"}";
+                }
+                if (raw.equals("display settings") || raw.equals("brightness")) {
+                    startActivity(new Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    return "{\"ok\":true,\"message\":\"Opening Display settings on your phone.\"}";
+                }
+                if (raw.equals("sound settings")) {
+                    startActivity(new Intent(Settings.ACTION_SOUND_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    return "{\"ok\":true,\"message\":\"Opening Sound settings on your phone.\"}";
+                }
+                if (raw.equals("settings")) {
+                    startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    return "{\"ok\":true,\"message\":\"Opening Settings on your phone.\"}";
+                }
+
+                // Fast popular package aliases
+                String pkg = null;
+                if (raw.equals("youtube") || raw.equals("yt")) pkg = "com.google.android.youtube";
+                else if (raw.equals("chrome") || raw.equals("browser")) pkg = "com.android.chrome";
+                else if (raw.equals("whatsapp") || raw.equals("wa")) pkg = "com.whatsapp";
+                else if (raw.equals("instagram") || raw.equals("insta") || raw.equals("ig")) pkg = "com.instagram.android";
+                else if (raw.equals("linkedin")) pkg = "com.linkedin.android";
+                else if (raw.equals("x") || raw.equals("twitter")) pkg = "com.twitter.android";
+                else if (raw.equals("gmail") || raw.equals("mail")) pkg = "com.google.android.gm";
+                else if (raw.equals("maps") || raw.equals("google maps")) pkg = "com.google.android.apps.maps";
+                else if (raw.equals("spotify")) pkg = "com.spotify.music";
+                else if (raw.equals("telegram")) pkg = "org.telegram.messenger";
+                else if (raw.equals("photos") || raw.equals("gallery")) pkg = "com.google.android.apps.photos";
+                else if (raw.equals("playstore") || raw.equals("play store")) pkg = "com.android.vending";
+                else if (raw.equals("github")) pkg = "com.github.android";
+                else if (raw.equals("notion")) pkg = "notion.id";
+                else if (raw.equals("netflix")) pkg = "com.netflix.mediaclient";
+                else if (raw.equals("calendar")) pkg = "com.google.android.calendar";
+
+                PackageManager pm = getPackageManager();
+                if (pkg != null) {
+                    Intent launch = pm.getLaunchIntentForPackage(pkg);
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(launch);
+                        return "{\"ok\":true,\"message\":\"Opening " + appQuery.trim().replace("\"", "") + " on your phone.\"}";
+                    }
+                }
+
+                // Dynamic installed-app scan (matches any app on Vivo V29!)
+                Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
+                mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+                List<ResolveInfo> apps = pm.queryIntentActivities(mainIntent, 0);
+                String bestPkg = null;
+                String bestLabel = null;
+                for (ResolveInfo ri : apps) {
+                    if (ri.activityInfo == null) continue;
+                    String label = String.valueOf(ri.loadLabel(pm)).toLowerCase(Locale.ROOT);
+                    String pName = ri.activityInfo.packageName.toLowerCase(Locale.ROOT);
+                    if (label.equals(raw) || pName.equals(raw)) {
+                        bestPkg = ri.activityInfo.packageName;
+                        bestLabel = String.valueOf(ri.loadLabel(pm));
+                        break;
+                    }
+                    if (bestPkg == null && (label.contains(raw) || pName.contains(raw))) {
+                        bestPkg = ri.activityInfo.packageName;
+                        bestLabel = String.valueOf(ri.loadLabel(pm));
+                    }
+                }
+                if (bestPkg != null) {
+                    Intent li = pm.getLaunchIntentForPackage(bestPkg);
+                    if (li != null) {
+                        li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(li);
+                        return "{\"ok\":true,\"message\":\"Opening " + (bestLabel == null ? appQuery : bestLabel).replace("\"", "") + " on your phone.\"}";
+                    }
+                }
+
+                // Safe web fallback for known web-only apps
+                String webUrl = null;
+                if (raw.equals("youtube") || raw.equals("yt")) webUrl = "https://www.youtube.com";
+                else if (raw.equals("linkedin")) webUrl = "https://www.linkedin.com";
+                else if (raw.equals("x") || raw.equals("twitter")) webUrl = "https://x.com";
+                else if (raw.equals("github")) webUrl = "https://github.com";
+                else if (raw.equals("chatgpt")) webUrl = "https://chatgpt.com";
+                else if (raw.equals("gmail") || raw.equals("mail")) webUrl = "https://mail.google.com";
+                if (webUrl != null) {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    return "{\"ok\":true,\"message\":\"Opening " + appQuery.trim().replace("\"", "") + " in your phone browser.\"}";
+                }
+                return "{\"ok\":false,\"message\":\"App not found on phone: " + appQuery.trim().replace("\"", "") + "\"}";
+            } catch (Exception e) {
+                return "{\"ok\":false,\"message\":\"Could not open app: " + String.valueOf(e.getMessage()).replace("\"", "") + "\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String openUrlOnPhone(String url) {
+            try {
+                if (url == null) return "{\"ok\":false,\"message\":\"Empty URL.\"}";
+                String clean = url.trim();
+                if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+                    return "{\"ok\":false,\"message\":\"Blocked unsafe URL scheme (only http/https allowed).\"}";
+                }
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(clean)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return "{\"ok\":true,\"message\":\"Opened link on your phone.\"}";
+            } catch (Exception e) {
+                return "{\"ok\":false,\"message\":\"Could not open link.\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String searchWebOnPhone(String query) {
+            try {
+                String q = URLEncoder.encode(query == null ? "" : query.trim(), "UTF-8");
+                String url = "https://www.google.com/search?q=" + q;
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return "{\"ok\":true,\"message\":\"Searching the web for " + String.valueOf(query).replace("\"", "") + " on your phone.\"}";
+            } catch (Exception e) {
+                return "{\"ok\":false,\"message\":\"Web search failed.\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String searchYouTubeOnPhone(String query) {
+            try {
+                String q = URLEncoder.encode(query == null ? "" : query.trim(), "UTF-8");
+                Uri ytUri = Uri.parse("https://www.youtube.com/results?search_query=" + q);
+                Intent appIntent = new Intent(Intent.ACTION_VIEW, ytUri);
+                appIntent.setPackage("com.google.android.youtube");
+                appIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    startActivity(appIntent);
+                } catch (Exception ignored) {
+                    startActivity(new Intent(Intent.ACTION_VIEW, ytUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                }
+                return "{\"ok\":true,\"message\":\"Searching YouTube for " + String.valueOf(query).replace("\"", "") + " on your phone.\"}";
+            } catch (Exception e) {
+                return "{\"ok\":false,\"message\":\"YouTube search failed.\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String searchMapsOnPhone(String query) {
+            try {
+                String q = URLEncoder.encode(query == null ? "" : query.trim(), "UTF-8");
+                Uri geo = Uri.parse("geo:0,0?q=" + q);
+                Intent mapIntent = new Intent(Intent.ACTION_VIEW, geo);
+                mapIntent.setPackage("com.google.android.apps.maps");
+                mapIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    startActivity(mapIntent);
+                } catch (Exception ignored) {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=" + q)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                }
+                return "{\"ok\":true,\"message\":\"Searching Maps for " + String.valueOf(query).replace("\"", "") + " on your phone.\"}";
+            } catch (Exception e) {
+                return "{\"ok\":false,\"message\":\"Maps search failed.\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String setPhoneVolume(String modeOrPercent) {
+            try {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am == null) return "{\"ok\":false,\"message\":\"AudioManager unavailable.\"}";
+                String m = (modeOrPercent == null ? "" : modeOrPercent.trim().toLowerCase(Locale.ROOT));
+                int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                if (m.equals("mute")) {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, AudioManager.FLAG_SHOW_UI);
+                    return "{\"ok\":true,\"message\":\"Phone media muted.\"}";
+                }
+                if (m.equals("unmute")) {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.max(1, max / 2), AudioManager.FLAG_SHOW_UI);
+                    return "{\"ok\":true,\"message\":\"Phone media unmuted.\"}";
+                }
+                if (m.equals("up")) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+                    return "{\"ok\":true,\"message\":\"Phone volume raised.\"}";
+                }
+                if (m.equals("down")) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
+                    return "{\"ok\":true,\"message\":\"Phone volume lowered.\"}";
+                }
+                int pct = Math.max(0, Math.min(100, Integer.parseInt(m.replace("%", ""))));
+                int target = Math.round((pct / 100f) * max);
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, target, AudioManager.FLAG_SHOW_UI);
+                return "{\"ok\":true,\"message\":\"Phone volume set to " + pct + "%.\"}";
+            } catch (Exception e) {
+                return "{\"ok\":false,\"message\":\"Could not adjust phone volume.\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String setPhoneFlashlight(boolean on) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    CameraManager cm = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+                    if (cm != null) {
+                        String[] ids = cm.getCameraIdList();
+                        if (ids != null && ids.length > 0) {
+                            cm.setTorchMode(ids[0], on);
+                            return "{\"ok\":true,\"message\":\"Phone flashlight turned " + (on ? "ON" : "OFF") + ".\"}";
+                        }
+                    }
+                }
+                return "{\"ok\":false,\"message\":\"Flashlight not available.\"}";
+            } catch (Exception e) {
+                return "{\"ok\":false,\"message\":\"Could not toggle flashlight.\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String listInstalledAppsJson() {
+            try {
+                PackageManager pm = getPackageManager();
+                Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
+                mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+                List<ResolveInfo> apps = pm.queryIntentActivities(mainIntent, 0);
+                JSONArray arr = new JSONArray();
+                for (ResolveInfo ri : apps) {
+                    if (ri.activityInfo != null) {
+                        arr.put(String.valueOf(ri.loadLabel(pm)));
+                    }
+                }
+                return arr.toString();
+            } catch (Exception e) {
+                return "[]";
             }
         }
 

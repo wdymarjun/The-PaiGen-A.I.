@@ -216,9 +216,11 @@
       <!-- Main Assistant Chat -->
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:0 2px;">
         <select id="cfgChatTarget" style="background:var(--surface-2);color:#fff;border:1px solid var(--border);border-radius:10px;padding:5px 8px;font-size:11px;flex:1;">
-          <option value="auto">Route: Auto (Render Parent + PC)</option>
-          <option value="render">Route: Render Parent Brain</option>
+          <option value="auto">Route: Smart Auto (Phone + PC)</option>
+          <option value="phone">Route: Phone Only (Instant)</option>
           <option value="pc">Route: PC Workstation Only</option>
+          <option value="both">Route: Both (Phone + PC)</option>
+          <option value="render">Route: Render Parent Brain</option>
         </select>
         <button class="btn btn-ghost btn-sm" onclick="syncCloudChat()">🔄 Sync PC Chat</button>
       </div>
@@ -1135,28 +1137,143 @@
       sendMainQuery(q);
     }
 
+    function tryExecuteLocalPhoneAction(rawQuery) {
+      if (!hasNative || !rawQuery) return null;
+      const q = String(rawQuery).trim();
+      const low = q.toLowerCase();
+
+      // Safety wall: block destructive phone commands & unsafe URL schemes
+      if (/\b(factory\s+reset|wipe\s+phone|format\s+storage|uninstall\s+)\b|javascript:|file:\/\//i.test(low)) {
+        return { ok: false, blocked: true, reply: 'Blocked by PaiGen Sentinel: unsafe phone command rejected.' };
+      }
+
+      // Strip explicit target suffixes so parsers match cleanly
+      const clean = q.replace(/\s+(?:on|in)\s+(?:my\s+)?(?:phone|mobile|device|both|pc|laptop)\s*$/i, '').trim();
+      const cLow = clean.toLowerCase();
+
+      const safeCall = (fn) => {
+        try { return JSON.parse(fn()); } catch (e) { return { ok: false, message: String(e) }; }
+      };
+
+      // Flashlight / torch
+      const torchM = cLow.match(/^(?:turn\s+)?(?:flashlight|torch|flash)\s+(on|off)$/);
+      if (torchM && PaiGenNative.setPhoneFlashlight) {
+        const r = safeCall(() => PaiGenNative.setPhoneFlashlight(torchM[1] === 'on'));
+        return { ok: !!r.ok, reply: r.message || ('Flashlight ' + torchM[1]) };
+      }
+
+      // Phone media volume
+      const volM = cLow.match(/^(?:set\s+)?(?:phone\s+)?volume\s+(?:to\s+)?(\d{1,3}%?|up|down|mute|unmute)$/);
+      if (volM && PaiGenNative.setPhoneVolume) {
+        const r = safeCall(() => PaiGenNative.setPhoneVolume(volM[1]));
+        return { ok: !!r.ok, reply: r.message };
+      }
+      if (/^(mute|unmute)(?:\s+(?:phone|media|volume))?$/.test(cLow) && PaiGenNative.setPhoneVolume) {
+        const r = safeCall(() => PaiGenNative.setPhoneVolume(cLow.startsWith('un') ? 'unmute' : 'mute'));
+        return { ok: !!r.ok, reply: r.message };
+      }
+
+      // Direct URL
+      const urlM = clean.match(/^(?:open|go\s+to|visit)\s+(https?:\/\/\S+)$/i);
+      if (urlM && PaiGenNative.openUrlOnPhone) {
+        const r = safeCall(() => PaiGenNative.openUrlOnPhone(urlM[1]));
+        return { ok: !!r.ok, reply: r.message };
+      }
+
+      // YouTube search
+      const ytM = clean.match(/^(?:search\s+(?:on\s+)?youtube\s+(?:for\s+)?|youtube\s+(?:search\s+)?(?:for\s+)?|play\s+)(.+?)(?:\s+on\s+youtube)?$/i);
+      if (ytM && (cLow.includes('youtube') || cLow.startsWith('play ')) && PaiGenNative.searchYouTubeOnPhone) {
+        const ytQ = ytM[1].trim();
+        if (ytQ) {
+          const r = safeCall(() => PaiGenNative.searchYouTubeOnPhone(ytQ));
+          return { ok: !!r.ok, reply: r.message };
+        }
+      }
+
+      // Maps search
+      const mapM = clean.match(/^(?:search\s+maps\s+(?:for\s+)?|navigate\s+to\s+|directions\s+to\s+)(.+)$/i);
+      if (mapM && PaiGenNative.searchMapsOnPhone) {
+        const r = safeCall(() => PaiGenNative.searchMapsOnPhone(mapM[1].trim()));
+        return { ok: !!r.ok, reply: r.message };
+      }
+
+      // Web / Google search
+      const webM = clean.match(/^(?:search\s+(?:the\s+)?(?:web|google|internet)\s+(?:for\s+)?|google\s+|search\s+for\s+)(.+)$/i);
+      if (webM && PaiGenNative.searchWebOnPhone) {
+        const r = safeCall(() => PaiGenNative.searchWebOnPhone(webM[1].trim()));
+        return { ok: !!r.ok, reply: r.message };
+      }
+
+      // Open any installed app or system settings screen
+      const openM = clean.match(/^(?:open|launch|start)\s+(.+)$/i);
+      if (openM && PaiGenNative.openPhoneApp) {
+        const appName = openM[1].trim();
+        // Do not hijack complex operator sentences
+        if (appName && appName.split(/\s+/).length <= 3) {
+          const r = safeCall(() => PaiGenNative.openPhoneApp(appName));
+          return { ok: !!r.ok, reply: r.message };
+        }
+      }
+      return null;
+    }
+
     async function sendMainQuery(query) {
       stopSpeechQueue();
-      document.getElementById('coreStatus').innerText = 'Thinking & preparing instant voice...';
       const targetSel = document.getElementById('cfgChatTarget');
-      const target = targetSel ? targetSel.value : 'auto';
+      const selectedTarget = targetSel ? targetSel.value : 'auto';
+      const low = String(query || '').toLowerCase();
+
+      const explicitPc = /\b(?:on|in)\s+(?:my\s+)?(?:pc|laptop|computer)\b/.test(low);
+      const explicitPhone = /\b(?:on|in)\s+(?:my\s+)?(?:phone|mobile|device)\b/.test(low);
+      const explicitBoth = /\b(?:on|in)\s+both\b|\bphone\s+and\s+(?:pc|laptop)\b/.test(low);
+      const wantPhoneOnly = selectedTarget === 'phone' || (explicitPhone && !explicitPc && !explicitBoth);
+      const wantPcOnly = selectedTarget === 'pc' || (explicitPc && !explicitPhone && !explicitBoth);
+      const wantBoth = selectedTarget === 'both' || explicitBoth;
+
+      // 1. Smart Phone Action (instant, works offline!)
+      let phoneRes = null;
+      if (hasNative && (wantPhoneOnly || wantBoth || (selectedTarget === 'auto' && !explicitPc))) {
+        phoneRes = tryExecuteLocalPhoneAction(query);
+        if (phoneRes && phoneRes.blocked) {
+          addChatMsg('mainChatBox', phoneRes.reply, 'sys');
+          speakOut(phoneRes.reply, 'en', null);
+          return;
+        }
+        if (phoneRes && !wantBoth && (wantPhoneOnly || selectedTarget === 'auto')) {
+          speakOut(phoneRes.reply, 'en', null);
+          addChatMsg('mainChatBox', phoneRes.reply, phoneRes.ok ? 'ai' : 'sys');
+          document.getElementById('coreStatus').innerText = 'Ready • Phone & PC Smart Control Active';
+          return;
+        }
+      }
+
+      if (phoneRes && wantBoth) {
+        addChatMsg('mainChatBox', '[PHONE] ' + phoneRes.reply, phoneRes.ok ? 'ai' : 'sys');
+        speakOut(phoneRes.reply, 'en', null);
+      }
+
+      // 2. Forward to Connected PC / Render Server
+      document.getElementById('coreStatus').innerText = 'Routing to ' + (wantPcOnly || wantBoth ? 'connected PC...' : 'Render + PC...');
+      const apiTarget = wantPcOnly || wantBoth ? 'pc' : (selectedTarget === 'render' ? 'render' : 'auto');
       try {
         const res = await fetch(SERVER_URL + '/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query, origin: 'mobile', target })
+          body: JSON.stringify({ query, origin: 'mobile', target: apiTarget })
         });
         const data = await res.json();
         const reply = data.reply || data.message || 'Done.';
         const hasHi = /[\u0900-\u097F]/.test(reply);
-        // Kick off streaming speech FIRST (same frame) before DOM layout so audio arrives instantly!
-        speakOut(reply, hasHi ? 'hi' : 'en', null);
-        addChatMsg('mainChatBox', reply, 'ai');
+        if (!phoneRes) speakOut(reply, hasHi ? 'hi' : 'en', null);
+        addChatMsg('mainChatBox', (wantBoth ? '[PC] ' : '') + reply, 'ai');
         if (data.job_id) {
           pollJobUntilDone(data.job_id);
         }
       } catch (e) {
-        addChatMsg('mainChatBox', 'Render/PC Bridge unreachable — check URL & Token in MIND tab.', 'sys');
+        const msg = wantPcOnly
+          ? 'PC appears offline or unreachable — switch Route to Phone Only to run on your phone instead.'
+          : 'Render/PC Bridge unreachable — phone commands (open app, YouTube, web search, flashlight, volume) still work offline!';
+        addChatMsg('mainChatBox', msg, 'sys');
       } finally {
         document.getElementById('coreStatus').innerText = 'Ready • Fast Male J.A.R.V.I.S. Voice Active';
       }
