@@ -2046,6 +2046,62 @@
         return { ok: !!r.ok, reply: r.message };
       }
 
+      // Native Alarm (e.g. "set alarm for 6:30 am called DSA revision", "wake me at 7 am")
+      if ((cLow.includes('alarm') || cLow.includes('wake me')) && PaiGenNative.setPhoneAlarm) {
+        const am = clean.match(/(?:for|at|@)?\s*(\d{1,2})(?::|\s|\.)?(\d{2})?\s*(a\.?m\.?|p\.?m\.?)?/i);
+        if (am) {
+          let hr = parseInt(am[1], 10);
+          const mn = am[2] ? parseInt(am[2], 10) : 0;
+          const ap = (am[3] || '').toLowerCase().replace(/\./g, '');
+          if (ap === 'pm' && hr < 12) hr += 12;
+          else if (ap === 'am' && hr === 12) hr = 0;
+          const lblM = clean.match(/(?:called|labeled|named|label)\s+(.+)$/i);
+          const lbl = lblM ? lblM[1].trim() : 'PaiGen Alarm';
+          if (hr >= 0 && hr <= 23 && mn >= 0 && mn <= 59) {
+            const r = safeCall(() => PaiGenNative.setPhoneAlarm(hr, mn, lbl));
+            return { ok: !!r.ok, reply: r.message };
+          }
+        }
+      }
+
+      // Native Timer (e.g. "set timer for 25 minutes", "timer 30 sec")
+      if ((cLow.includes('timer') || cLow.includes('countdown')) && PaiGenNative.setPhoneTimer) {
+        const tm = clean.match(/(\d+)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)/i);
+        if (tm) {
+          const val = parseInt(tm[1], 10);
+          const unit = tm[2].toLowerCase();
+          const secs = unit.startsWith('h') ? val * 3600 : (unit.startsWith('m') ? val * 60 : val);
+          const lblM = clean.match(/(?:called|for|named)\s+([a-z0-9 _-]{2,36})$/i);
+          const r = safeCall(() => PaiGenNative.setPhoneTimer(secs, lblM ? lblM[1].trim() : 'PaiGen Timer'));
+          return { ok: !!r.ok, reply: r.message };
+        }
+      }
+
+      // Direct In-App Search (LinkedIn / GitHub / Instagram / Reddit / Amazon / Flipkart / X)
+      if (PaiGenNative.searchInPhoneApp) {
+        const inAppM = clean.match(/(?:open\s+)?(linkedin|linkdin|github|instagram|insta|reddit|amazon|flipkart|twitter|x)\s+(?:and\s+)?(?:search(?:\s+about|\s+for)?|find|look\s+up)\s+(.+)$/i);
+        if (inAppM) {
+          const appKey = inAppM[1].toLowerCase().replace('linkdin', 'linkedin').replace('insta', 'instagram');
+          const r = safeCall(() => PaiGenNative.searchInPhoneApp(appKey, inAppM[2].trim()));
+          return { ok: !!r.ok, reply: r.message };
+        }
+      }
+
+      // Safe Social Message Staging (WhatsApp / Instagram / Telegram / LinkedIn / Discord — NEVER auto-sends!)
+      if (PaiGenNative.composeSocialMessage && /\b(?:send\s+message|message|text|dm|reply\s+to|respond\s+to)\b/i.test(clean)) {
+        const platM = cLow.match(/\b(whatsapp|instagram|insta|linkedin|linkdin|telegram|discord|messenger|reddit)\b/);
+        const recM = clean.match(/(?:to|message|text|dm|reply\s+to|respond\s+to)\s+([a-z][a-z0-9 ._]{1,28}?)(?:\s+on\s+|\s+saying\s+|\s+that\s+|\s*[:,-]|$)/i);
+        const bodyM = clean.match(/(?:saying|that|message\s*[:=])\s+(.+)$/i);
+        const recipient = recM ? recM[1].trim() : '';
+        const plat = platM ? platM[1].replace('linkdin', 'linkedin').replace('insta', 'instagram') : 'whatsapp';
+        const draft = bodyM ? bodyM[1].trim() : '';
+        if (!recipient || /^(him|her|them|it|someone)$/i.test(recipient)) {
+          return { ok: true, reply: `Which exact recipient on ${plat} should I prepare this draft for, sir?` };
+        }
+        const r = safeCall(() => PaiGenNative.composeSocialMessage(plat, recipient, draft));
+        return { ok: !!r.ok, reply: `[Plan: 1. Stage draft -> 2. Open ${plat} -> 3. Confirm Send] ${r.message}` };
+      }
+
       // Web / Google search
       const webM = clean.match(/^(?:search\s+(?:the\s+)?(?:web|google|internet)\s+(?:for\s+)?|google\s+|search\s+for\s+)(.+)$/i);
       if (webM && PaiGenNative.searchWebOnPhone) {
@@ -2219,6 +2275,24 @@
           else if (step.action === 'nav') out = JSON.parse(PaiGenNative.phoneOperatorNav(step.target || 'back'));
           else if (step.action === 'search_youtube') out = JSON.parse(PaiGenNative.searchYouTubeOnPhone(step.text || step.target));
           else if (step.action === 'search_web') out = JSON.parse(PaiGenNative.searchWebOnPhone(step.text || step.target));
+          else if (step.action === 'search_app') out = JSON.parse(PaiGenNative.searchInPhoneApp(step.target, step.text || ''));
+          else if (step.action === 'set_alarm') {
+            const parts = String(step.target || '07:00').split(':');
+            out = JSON.parse(PaiGenNative.setPhoneAlarm(parseInt(parts[0], 10) || 7, parseInt(parts[1], 10) || 0, step.text || 'PaiGen Alarm'));
+          }
+          else if (step.action === 'set_timer') out = JSON.parse(PaiGenNative.setPhoneTimer(parseInt(step.target, 10) || 60, step.text || 'PaiGen Timer'));
+          else if (step.action === 'compose_message') out = JSON.parse(PaiGenNative.composeSocialMessage(step.target || 'whatsapp', step.recipient || '', step.text || ''));
+          else if (step.action === 'await_confirm_send') {
+            addChatMsg('mainChatBox', `Paused before Send: verify recipient & draft text, then tap Send manually.`, 'ai');
+            speakOut('Draft is ready on screen, sir. Please verify and tap Send when ready.', 'en', null);
+            if (traceEl) traceEl.innerText = 'Awaiting your Send confirmation.';
+            return;
+          }
+          else if (step.action === 'clarify') {
+            addChatMsg('mainChatBox', step.reason || 'Could you clarify the exact recipient, sir?', 'ai');
+            speakOut(step.reason || 'Which recipient should I message, sir?', 'en', null);
+            return;
+          }
           else if (step.action === 'stage_comment') {
             await runSmartPhonePlan(['draft comment']);
             out = { ok: true, message: 'Staged comment draft for approval.' };

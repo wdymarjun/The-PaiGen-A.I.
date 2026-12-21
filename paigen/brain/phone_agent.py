@@ -1,26 +1,33 @@
 """
-PaiGen AI v6.6: Smart Screen-Aware Phone Agent Planner (`phone_agent.py`)
+PaiGen AI v7.2: Plan -> Analyze -> Learn -> Execute Phone Agent (`phone_agent.py`)
 Architect: Arjun Singh
 
-Drives PaiGen's genuine zero-root Android Phone Operator (`PaiGenAccessibilityService`)
-through a closed Observe -> Think -> Act -> Verify loop:
-1. Receives the live Android accessibility snapshot (`package`, `texts`, `buttons`)
-   plus Arjun's natural-language goal and recent step history.
-2. Uses fast deterministic planning for unambiguous goals (<15ms), and falls back to
-   local Ollama (`paigen-ai`) structured JSON reasoning for complex multi-step screens.
-3. Enforces a strict MuseSentinel safety wall:
-   - Never taps payment/banking/delete/uninstall/post/submit/send buttons unattended.
-   - Never reads or types inside sensitive banking/UPI/password apps.
-   - Always stages social comments into `OwnerHub` (`pending_approval`) instead of auto-posting.
+Drives PaiGen's zero-root Android Phone Operator (`PaiGenAccessibilityService`)
+AND native Android OS intents (alarms, timers, calendar, deep-link app search,
+social message staging) through a disciplined, visible step-by-step workflow:
+1. `build_step_plan(goal, screen_state)`: Breaks ANY command into numbered steps
+   FIRST (analyzing intent, target app, parameters, missing info, and safety risk).
+2. `plan_next_step(goal, screen_state, history)`: Fast deterministic planning (<15ms)
+   with local Ollama JSON fallback for unfamiliar screens.
+3. Experience Learning (`record_lesson` / `recall_lesson`): Saves verified app
+   navigation hints in `data/phone_agent_lessons.json` (strictly separate from
+   model weights per v8.0 governance!).
+4. Strict MuseSentinel Safety Wall:
+   - Never auto-taps Send / Post / Pay / Delete / Uninstall / Transfer.
+   - Always pauses at `await_confirm_send` for 1-tap human confirmation.
+   - Hard-blocks Bank of Baroda, BoB UPI, DigiLocker, Mirae Asset, and OTP/password screens.
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import logging
 import os
+from pathlib import Path
 import re
-from typing import Any, Callable, Dict, List, Optional
+import threading
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from paigen.brain.muse_flow import MuseFlowEngine, MuseSentinel
 
@@ -36,7 +43,33 @@ _BLOCKED_TAP_TOKENS = (
     "delete account", "factory reset", "uninstall", "transfer money",
     "send otp", "submit payment",
 )
-_ALLOWED_ACTIONS = frozenset({"open_app", "tap_text", "type", "scroll", "nav", "search_youtube", "search_web", "stage_comment", "done", "blocked"})
+_ALLOWED_ACTIONS = frozenset({
+    "open_app", "tap_text", "type", "scroll", "nav",
+    "search_youtube", "search_web", "search_app",
+    "set_alarm", "set_timer", "calendar_event",
+    "compose_message", "stage_comment", "await_confirm_send",
+    "clarify", "done", "blocked",
+})
+
+_SOCIAL_PLATFORMS = (
+    ("whatsapp", "whatsapp"), ("wa ", "whatsapp"),
+    ("instagram", "instagram"), ("insta", "instagram"), ("ig ", "instagram"),
+    ("linkedin", "linkedin"), ("linkdin", "linkedin"),
+    ("telegram", "telegram"), ("discord", "discord"),
+    ("messenger", "messenger"), ("reddit", "reddit"),
+    ("facebook", "facebook"), ("twitter", "x"),
+)
+_SEARCH_APPS = (
+    ("linkedin", "linkedin"), ("linkdin", "linkedin"),
+    ("youtube", "youtube"), ("github", "github"),
+    ("instagram", "instagram"), ("reddit", "reddit"),
+    ("amazon", "amazon"), ("flipkart", "flipkart"),
+    ("maps", "maps"), ("twitter", "x"),
+)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def _extract_json_obj(raw: str) -> Optional[Dict[str, Any]]:
@@ -58,25 +91,261 @@ def _is_blocked_tap(target: str) -> bool:
     return any(tok in low for tok in _BLOCKED_TAP_TOKENS)
 
 
+def parse_alarm_time(text: str) -> Optional[Tuple[int, int, str]]:
+    """Extracts (hour24, minute, label) from natural English/Hinglish alarm commands."""
+    low = (text or "").lower()
+    if "alarm" not in low and "wake me" not in low:
+        return None
+    m = re.search(r"(?:for|at|@)?\s*(\d{1,2})(?::|\s|\.)?(\d{2})?\s*(a\.?m\.?|p\.?m\.?)?", low)
+    if not m:
+        return None
+    hr = int(m.group(1))
+    mn = int(m.group(2)) if m.group(2) else 0
+    ampm = (m.group(3) or "").replace(".", "")
+    if hr > 23 or mn > 59:
+        return None
+    if ampm == "pm" and hr < 12:
+        hr += 12
+    elif ampm == "am" and hr == 12:
+        hr = 0
+    lbl_m = re.search(r"(?:called|labeled|named|for\s+the|label)\s+([a-z0-9 _-]{2,40})$", low)
+    label = lbl_m.group(1).strip() if lbl_m else "PaiGen Alarm"
+    return hr, mn, label
+
+
+def parse_timer_seconds(text: str) -> Optional[Tuple[int, str]]:
+    """Extracts (seconds, label) from natural timer commands."""
+    low = (text or "").lower()
+    if "timer" not in low and "countdown" not in low:
+        return None
+    m = re.search(r"(\d+)\s*(hours|hour|hrs|hr|h|minutes|minute|mins|min|m|seconds|second|secs|sec|s)\b", low)
+    if not m:
+        return None
+    val = int(m.group(1))
+    unit = m.group(2)
+    if unit.startswith("h"):
+        secs = val * 3600
+    elif unit.startswith("m"):
+        secs = val * 60
+    else:
+        secs = val
+    tail = low[m.end():].strip()
+    lbl_m = re.match(r"^(?:called|for|named|labeled)\s+([a-z0-9 _-]{2,40})$", tail)
+    label = lbl_m.group(1).strip() if lbl_m else (tail if re.match(r"^[a-z][a-z0-9 _-]{1,30}$", tail) else "PaiGen Timer")
+    return max(1, min(86400, secs)), label
+
+
+class PhoneLessonStore:
+    """Stores verified successful navigation sequences (separate from model weights)."""
+
+    def __init__(self, path: Optional[Path] = None):
+        root = Path(__file__).resolve().parents[2]
+        self.path = Path(path) if path else root / "data" / "phone_agent_lessons.json"
+        self._lock = threading.RLock()
+
+    def _load(self) -> List[Dict[str, Any]]:
+        if not self.path.exists():
+            return []
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def record_lesson(self, goal_pattern: str, steps: List[Dict[str, Any]], app_package: str = "", outcome: str = "ok") -> Dict[str, Any]:
+        norm = re.sub(r"\s+", " ", (goal_pattern or "").lower().strip())[:100]
+        if not norm:
+            return {}
+        entry = {
+            "pattern": norm,
+            "app_package": app_package,
+            "steps": steps[:8],
+            "outcome": outcome,
+            "recorded_at": _utc_now(),
+        }
+        with self._lock:
+            rows = self._load()
+            rows = [r for r in rows if r.get("pattern") != norm]
+            rows.append(entry)
+            rows = rows[-80:]
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(rows, indent=2, ensure_ascii=False), encoding="utf-8")
+        return entry
+
+    def recall_lesson(self, goal: str) -> Optional[Dict[str, Any]]:
+        low = re.sub(r"\s+", " ", (goal or "").lower().strip())
+        if not low:
+            return None
+        with self._lock:
+            rows = self._load()
+        q_toks = set(re.findall(r"[a-z0-9]+", low))
+        best, best_score = None, 0.0
+        for r in rows:
+            p_toks = set(re.findall(r"[a-z0-9]+", r.get("pattern", "")))
+            if not p_toks:
+                continue
+            ov = len(q_toks & p_toks) / max(1, len(p_toks))
+            if ov >= 0.7 and ov > best_score:
+                best, best_score = r, ov
+        return best
+
+
 class MusePhoneAgent:
-    """Screen-aware, MuseSentinel-guarded single-step planner for Android Accessibility."""
+    """Plan -> Analyze -> Learn -> Execute screen-aware planner for vivo V29 5G."""
 
     def __init__(
         self,
         model_name: Optional[str] = None,
         ollama_base_url: Optional[str] = None,
         llm_caller: Optional[Callable[[List[Dict[str, str]], Dict[str, Any]], str]] = None,
+        lesson_store: Optional[PhoneLessonStore] = None,
     ):
         self.model_name = model_name or os.getenv("PAIGEN_CHAT_MODEL", "paigen-ai")
         self.ollama_base_url = (ollama_base_url or os.getenv("PAIGEN_OLLAMA_URL", "http://127.0.0.1:11434")).rstrip("/")
         self._llm_caller = llm_caller
+        self.lessons = lesson_store or PhoneLessonStore()
 
     def _call_llm(self, messages: List[Dict[str, str]]) -> str:
-        opts = {"temperature": 0.08, "top_p": 0.8, "num_predict": 160, "num_ctx": 4096}
+        opts = {"temperature": 0.08, "top_p": 0.8, "num_predict": 160, "num_ctx": 2048}
         if self._llm_caller is not None:
             return (self._llm_caller(messages, opts) or "").strip()
         eng = MuseFlowEngine(model_name=self.model_name, ollama_base_url=self.ollama_base_url)
-        return eng._call_local_llm(messages, opts, timeout=25.0)
+        return eng._call_local_llm(messages, opts, timeout=20.0)
+
+    def build_step_plan(
+        self,
+        goal: str,
+        screen_state: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Breaks a natural-language command into explicit ordered steps FIRST,
+        checks Privacy Shield + learned workflows, and flags any approval pause.
+        """
+        clean = (goal or "").strip()
+        low = clean.lower()
+        pkg = str((screen_state or {}).get("package", "") or "")
+        learned = self.lessons.recall_lesson(clean)
+
+        if not clean:
+            return {"ok": False, "goal": "", "steps": [], "reason": "Empty command."}
+
+        verdict = MuseSentinel.inspect_prompt(clean, channel="ARJUN")
+        if not verdict.allowed:
+            return {"ok": False, "blocked": True, "goal": clean, "steps": [{"step": 1, "action": "blocked", "reason": verdict.reason}]}
+        if any(tok in pkg.lower() for tok in _SENSITIVE_APPS):
+            return {"ok": False, "blocked": True, "goal": clean, "steps": [{"step": 1, "action": "blocked", "reason": f"Privacy Shield blocked '{pkg}'."}]}
+        if any(tok in low for tok in ("bank of baroda", "bob upi", "upi pin", "digilocker", "aadhaar", "mirae")):
+            return {"ok": False, "blocked": True, "goal": clean, "steps": [{"step": 1, "action": "blocked", "reason": "Privacy Shield blocks financial/ID apps."}]}
+
+        # 1. Alarm intent (100% native AlarmClock)
+        al = parse_alarm_time(clean)
+        if al is not None:
+            hr, mn, lbl = al
+            t_str = f"{hr:02d}:{mn:02d}"
+            return {
+                "ok": True,
+                "goal": clean,
+                "category": "alarm",
+                "learned_hint": bool(learned),
+                "requires_approval": False,
+                "steps": [
+                    {"step": 1, "action": "set_alarm", "target": t_str, "text": lbl, "reason": f"Set native Clock alarm for {t_str} ({lbl})."},
+                    {"step": 2, "action": "done", "target": "", "text": "", "reason": "Verify alarm inside Clock screen."},
+                ],
+            }
+
+        # 2. Timer intent (100% native AlarmClock)
+        tm = parse_timer_seconds(clean)
+        if tm is not None:
+            secs, lbl = tm
+            return {
+                "ok": True,
+                "goal": clean,
+                "category": "timer",
+                "learned_hint": bool(learned),
+                "requires_approval": False,
+                "steps": [
+                    {"step": 1, "action": "set_timer", "target": str(secs), "text": lbl, "reason": f"Start native timer for {secs}s ({lbl})."},
+                    {"step": 2, "action": "done", "target": "", "text": "", "reason": "Timer active on screen."},
+                ],
+            }
+
+        # 3. Send / reply message on social app (ALWAYS pauses at final Send for HITL approval!)
+        msg_cue = any(k in low for k in ("send message", "message ", "text ", "dm ", "reply to ", "respond to "))
+        if msg_cue:
+            plat = next((canonical for key, canonical in _SOCIAL_PLATFORMS if key in low), "whatsapp")
+            rec_m = re.search(r"(?:to|message|text|dm|reply to|respond to)\s+([a-z][a-z0-9 ._]{1,28}?)(?:\s+on\s+|\s+saying\s+|\s+that\s+|\s*[:,-]|$)", low)
+            recipient = rec_m.group(1).strip() if rec_m else ""
+            body_m = re.search(r"(?:saying|that|message\s*[:=])\s+(.+)$", clean, re.I)
+            draft = body_m.group(1).strip() if body_m else ""
+            if recipient in ("him", "her", "them", "it", "someone", ""):
+                return {
+                    "ok": True,
+                    "goal": clean,
+                    "category": "message_clarify",
+                    "requires_approval": True,
+                    "needs_clarification": True,
+                    "steps": [
+                        {"step": 1, "action": "clarify", "target": plat, "text": draft, "reason": f"Which exact contact on {plat.title()} should I draft this message for, sir?"},
+                    ],
+                }
+            return {
+                "ok": True,
+                "goal": clean,
+                "category": "social_message",
+                "learned_hint": bool(learned),
+                "requires_approval": True,
+                "steps": [
+                    {"step": 1, "action": "compose_message", "target": plat, "text": draft, "recipient": recipient, "reason": f"Open {plat.title()} and stage draft for {recipient} (copied safely)."},
+                    {"step": 2, "action": "tap_text", "target": recipient, "text": "", "reason": f"Locate and highlight chat with {recipient}."},
+                    {"step": 3, "action": "await_confirm_send", "target": "Send", "text": draft, "reason": "Pause before Send — confirm recipient and message text."},
+                ],
+            }
+
+        # 4. Open app AND search (LinkedIn, YouTube, GitHub, Instagram, Reddit, Maps, etc.)
+        for key, app_id in _SEARCH_APPS:
+            if key in low and any(sv in low for sv in ("search", "find", "look up", "about ", "for ")):
+                qm = re.search(r"(?:search(?:\s+about|\s+for)?|find|about|for)\s+(.+)$", clean, re.I)
+                query = qm.group(1).strip() if qm else ""
+                if query:
+                    action_name = "search_youtube" if app_id == "youtube" else "search_app"
+                    return {
+                        "ok": True,
+                        "goal": clean,
+                        "category": "app_search",
+                        "learned_hint": bool(learned),
+                        "requires_approval": False,
+                        "steps": [
+                            {"step": 1, "action": action_name, "target": app_id, "text": query, "reason": f"Open {app_id.title()} and search '{query}'."},
+                            {"step": 2, "action": "done", "target": "", "text": "", "reason": "Inspect live results on screen."},
+                        ],
+                    }
+
+        # 5. Simple app launch
+        open_m = re.match(r"^(?:open|launch|start)\s+([a-z0-9 ]{2,24})$", low)
+        if open_m:
+            app_target = open_m.group(1).strip()
+            return {
+                "ok": True,
+                "goal": clean,
+                "category": "open_app",
+                "learned_hint": bool(learned),
+                "requires_approval": False,
+                "steps": [
+                    {"step": 1, "action": "open_app", "target": app_target, "text": "", "reason": f"Launch {app_target} on vivo V29."},
+                    {"step": 2, "action": "done", "target": "", "text": "", "reason": "App open and ready."},
+                ],
+            }
+
+        # 6. Fallback learned workflow or closed-loop single step
+        return {
+            "ok": True,
+            "goal": clean,
+            "category": "agentic_loop",
+            "learned_hint": bool(learned),
+            "requires_approval": False,
+            "steps": learned["steps"] if learned else [self.plan_next_step(clean, screen_state or {}, [])],
+        }
 
     def _fast_plan(
         self,
@@ -88,6 +357,16 @@ class MusePhoneAgent:
         low = goal.lower().strip()
         h_low = " | ".join(history).lower()
 
+        # Alarm / Timer instant native actions
+        al = parse_alarm_time(goal)
+        if al is not None and "set_alarm" not in h_low:
+            hr, mn, lbl = al
+            return {"action": "set_alarm", "target": f"{hr:02d}:{mn:02d}", "text": lbl, "reason": f"Set Clock alarm for {hr:02d}:{mn:02d}."}
+        tm = parse_timer_seconds(goal)
+        if tm is not None and "set_timer" not in h_low:
+            secs, lbl = tm
+            return {"action": "set_timer", "target": str(secs), "text": lbl, "reason": f"Start timer for {secs}s."}
+
         # Comment drafting workflow on LinkedIn / X
         if ("comment" in low or "reply" in low) and any(p in low for p in ("linkedin", "x ", "twitter", "this post")):
             target_plat = "x" if ("x " in low or "twitter" in low) else "linkedin"
@@ -96,6 +375,16 @@ class MusePhoneAgent:
             if "stage_comment" not in h_low:
                 return {"action": "stage_comment", "target": target_plat, "text": "", "reason": "Read visible post and stage comment draft for approval."}
             return {"action": "done", "target": "", "text": "", "reason": "Comment drafted and staged for your approval."}
+
+        # LinkedIn / GitHub / Instagram / Reddit in-app search
+        for key, app_id in _SEARCH_APPS:
+            if key in low and any(sv in low for sv in ("search", "about ", "for ")):
+                qm = re.search(r"(?:search(?:\s+about|\s+for)?|about|for)\s+(.+)$", goal, re.I)
+                if qm and "search_app" not in h_low and "search_youtube" not in h_low:
+                    q = qm.group(1).strip()
+                    if app_id == "youtube":
+                        return {"action": "search_youtube", "target": q, "text": q, "reason": "Launch YouTube search directly."}
+                    return {"action": "search_app", "target": app_id, "text": q, "reason": f"Open {app_id.title()} search for '{q}'."}
 
         # YouTube search goal
         yt_m = re.search(r"youtube.*?(?:for|search|play|watch)\s+(.+)$", low)
@@ -151,8 +440,8 @@ class MusePhoneAgent:
         sys_prompt = (
             "You are PaiGen Phone Agent. Choose the SINGLE next safe Android action.\n"
             "Reply with STRICT JSON ONLY (no prose, no markdown):\n"
-            '{"action":"open_app|tap_text|type|scroll|nav|search_youtube|search_web|stage_comment|done","target":"...","text":"...","reason":"short"}\n'
-            "Rules: Never tap Pay, Send, Post, Delete, Uninstall, or Transfer buttons. Use 'done' once the goal is satisfied. Keep `reason` under 12 words."
+            '{"action":"open_app|tap_text|type|scroll|nav|search_youtube|search_web|search_app|set_alarm|set_timer|compose_message|stage_comment|await_confirm_send|done","target":"...","text":"...","reason":"short"}\n'
+            "Rules: Never tap Pay, Send, Post, Delete, Uninstall, or Transfer buttons. Always pause at await_confirm_send before sending messages. Keep `reason` under 12 words."
         )
         user_payload = json.dumps(
             {
@@ -182,7 +471,6 @@ class MusePhoneAgent:
         if act not in _ALLOWED_ACTIONS:
             act = "done"
 
-        # 4. Post-LLM MuseSentinel verification
         if act == "tap_text" and _is_blocked_tap(target):
             return {"action": "blocked", "target": target, "text": "", "reason": "Blocked high-risk tap by MuseSentinel."}
         if act in ("open_app", "tap_text", "type"):

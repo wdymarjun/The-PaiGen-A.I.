@@ -1594,6 +1594,31 @@ async def handle_phone_agent_step(request: web.Request) -> web.Response:
     return web.json_response({"status": "success", "step": step})
 
 
+async def handle_phone_agent_plan(request: web.Request) -> web.Response:
+    """Breaks any phone command into numbered steps, checks Privacy Shield & learned flows."""
+    from paigen.brain.phone_agent import MusePhoneAgent
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"status": "error", "message": "Invalid JSON body"}, status=400)
+    agent = MusePhoneAgent(
+        model_name=controller.brain.model_name,
+        ollama_base_url=controller.brain.ollama_base_url,
+    )
+    if str(body.get("action", "plan")).lower() == "learn":
+        entry = agent.lessons.record_lesson(
+            str(body.get("goal", "")),
+            body.get("steps") if isinstance(body.get("steps"), list) else [],
+            app_package=str(body.get("package", "")),
+            outcome=str(body.get("outcome", "ok")),
+        )
+        return web.json_response({"status": "success", "lesson": entry})
+    goal = str(body.get("goal", "")).strip()
+    screen_state = body.get("screen_state") if isinstance(body.get("screen_state"), dict) else {}
+    plan = agent.build_step_plan(goal, screen_state)
+    return web.json_response({"status": "success", "plan": plan})
+
+
 # ── PaiGen v8.0 Disciplined Core Endpoints ───────────────────────────────────
 _v8_companion = None
 _v8_memory = None
@@ -1849,6 +1874,7 @@ def create_gateway_app() -> web.Application:
     app.router.add_get("/api/owner/preferences", handle_owner_preferences)
     app.router.add_post("/api/owner/preferences", handle_owner_preferences)
     app.router.add_post("/api/agent/phone_step", handle_phone_agent_step)
+    app.router.add_post("/api/agent/phone_plan", handle_phone_agent_plan)
     app.router.add_get("/api/jarvis/pulse", handle_jarvis_pulse)
     app.router.add_post("/api/jarvis/understand", handle_jarvis_understand)
     # PaiGen v8.0 Disciplined Core Routes

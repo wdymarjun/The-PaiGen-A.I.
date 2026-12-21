@@ -1,8 +1,10 @@
 """Unit tests for PaiGen v6.6 MusePhoneAgent (screen-aware closed-loop phone planner)."""
 
+from pathlib import Path
+import tempfile
 import unittest
 
-from paigen.brain.phone_agent import MusePhoneAgent
+from paigen.brain.phone_agent import MusePhoneAgent, PhoneLessonStore, parse_alarm_time, parse_timer_seconds
 
 
 class TestMusePhoneAgent(unittest.TestCase):
@@ -82,6 +84,43 @@ class TestMusePhoneAgent(unittest.TestCase):
         )
         self.assertEqual(step["action"], "scroll")
         self.assertEqual(step["target"], "down")
+
+    def test_alarm_timer_and_linkedin_search_step_plans(self):
+        self.assertEqual(parse_alarm_time("set alarm for 6:30 pm called gym"), (18, 30, "gym"))
+        self.assertEqual(parse_timer_seconds("set timer for 25 minutes pomodoro"), (1500, "pomodoro"))
+
+        agent = MusePhoneAgent(llm_caller=lambda _m, _o: '{"action":"done"}')
+        al = agent.build_step_plan("set alarm for 7 am called DSA revision")
+        self.assertEqual(al["steps"][0]["action"], "set_alarm")
+        self.assertEqual(al["steps"][0]["target"], "07:00")
+
+        li = agent.build_step_plan("open linkedin and search about google apm internships")
+        self.assertEqual(li["steps"][0]["action"], "search_app")
+        self.assertEqual(li["steps"][0]["target"], "linkedin")
+        self.assertIn("google apm", li["steps"][0]["text"].lower())
+
+    def test_social_message_hitl_staging_and_lesson_recall(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = PhoneLessonStore(path=Path(td) / "lessons.json")
+            agent = MusePhoneAgent(llm_caller=lambda _m, _o: '{"action":"done"}', lesson_store=store)
+
+            vague = agent.build_step_plan("reply to her on instagram saying thanks")
+            self.assertTrue(vague["needs_clarification"])
+            self.assertEqual(vague["steps"][0]["action"], "clarify")
+
+            msg = agent.build_step_plan("send message to Rohit on whatsapp saying I will reach in 10 mins")
+            self.assertTrue(msg["requires_approval"])
+            self.assertEqual(msg["steps"][0]["action"], "compose_message")
+            self.assertEqual(msg["steps"][-1]["action"], "await_confirm_send")
+
+            store.record_lesson(
+                "open linkedin and search about ai internships",
+                [{"step": 1, "action": "search_app", "target": "linkedin", "text": "ai internships"}],
+                app_package="com.linkedin.android",
+            )
+            recalled = store.recall_lesson("open linkedin and search about ai internships")
+            self.assertIsNotNone(recalled)
+            self.assertEqual(recalled["app_package"], "com.linkedin.android")
 
 
 if __name__ == "__main__":

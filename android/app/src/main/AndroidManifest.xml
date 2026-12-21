@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.paigen.ai"
-    android:versionCode="28"
-    android:versionName="7.1.0">
+    android:versionCode="29"
+    android:versionName="7.2.0">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -35,6 +35,7 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
 

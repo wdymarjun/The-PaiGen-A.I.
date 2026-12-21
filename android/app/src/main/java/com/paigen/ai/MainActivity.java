@@ -19,7 +19,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.provider.AlarmClock;
+import android.provider.CalendarContract;
 import android.provider.Settings;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -1131,6 +1135,156 @@ public class MainActivity extends Activity {
                 return "{\"ok\":true,\"message\":\"Searching Maps for " + String.valueOf(query).replace("\"", "") + " on your phone.\"}";
             } catch (Exception e) {
                 return "{\"ok\":false,\"message\":\"Maps search failed.\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String setPhoneAlarm(int hour, int minute, String label) {
+            try {
+                int h = Math.max(0, Math.min(23, hour));
+                int m = Math.max(0, Math.min(59, minute));
+                String safeLbl = (label == null || label.trim().isEmpty()) ? "PaiGen Alarm" : label.trim();
+                Intent i = new Intent(AlarmClock.ACTION_SET_ALARM)
+                    .putExtra(AlarmClock.EXTRA_HOUR, h)
+                    .putExtra(AlarmClock.EXTRA_MINUTES, m)
+                    .putExtra(AlarmClock.EXTRA_MESSAGE, safeLbl)
+                    .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                String tStr = String.format(Locale.US, "%02d:%02d", h, m);
+                return "{\"ok\":true,\"message\":\"Alarm set for " + tStr + " (" + safeLbl.replace("\"", "") + ").\"}";
+            } catch (Exception e) {
+                return "{\"ok\":false,\"message\":\"Could not set alarm: " + String.valueOf(e.getMessage()).replace("\"", "") + "\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String setPhoneTimer(int seconds, String label) {
+            try {
+                int sec = Math.max(1, Math.min(86400, seconds));
+                String safeLbl = (label == null || label.trim().isEmpty()) ? "PaiGen Timer" : label.trim();
+                Intent i = new Intent(AlarmClock.ACTION_SET_TIMER)
+                    .putExtra(AlarmClock.EXTRA_LENGTH, sec)
+                    .putExtra(AlarmClock.EXTRA_MESSAGE, safeLbl)
+                    .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return "{\"ok\":true,\"message\":\"Timer set for " + sec + " seconds (" + safeLbl.replace("\"", "") + ").\"}";
+            } catch (Exception e) {
+                return "{\"ok\":false,\"message\":\"Could not set timer: " + String.valueOf(e.getMessage()).replace("\"", "") + "\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String createCalendarReminder(String title, long startMillis, int durationMinutes) {
+            try {
+                String t = (title == null || title.trim().isEmpty()) ? "PaiGen Reminder" : title.trim();
+                long begin = startMillis > 0 ? startMillis : (System.currentTimeMillis() + 3600000L);
+                long end = begin + Math.max(15, durationMinutes) * 60000L;
+                Intent i = new Intent(Intent.ACTION_INSERT)
+                    .setData(CalendarContract.Events.CONTENT_URI)
+                    .putExtra(CalendarContract.Events.TITLE, t)
+                    .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, begin)
+                    .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return "{\"ok\":true,\"message\":\"Opened calendar draft for " + t.replace("\"", "") + ".\"}";
+            } catch (Exception e) {
+                return "{\"ok\":false,\"message\":\"Could not open calendar event.\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String searchInPhoneApp(String appName, String query) {
+            try {
+                String app = (appName == null ? "" : appName.trim().toLowerCase(Locale.ROOT));
+                String rawQ = (query == null ? "" : query.trim());
+                String enc = URLEncoder.encode(rawQ, "UTF-8");
+                if (app.contains("youtube") || app.equals("yt")) {
+                    return searchYouTubeOnPhone(rawQ);
+                }
+                if (app.contains("map")) {
+                    return searchMapsOnPhone(rawQ);
+                }
+                String url;
+                String pkg = null;
+                if (app.contains("linkedin")) {
+                    url = "https://www.linkedin.com/search/results/all/?keywords=" + enc;
+                    pkg = "com.linkedin.android";
+                } else if (app.contains("github")) {
+                    url = "https://github.com/search?q=" + enc;
+                    pkg = "com.github.android";
+                } else if (app.contains("reddit")) {
+                    url = "https://www.reddit.com/search/?q=" + enc;
+                    pkg = "com.reddit.frontpage";
+                } else if (app.contains("instagram") || app.equals("ig")) {
+                    String tag = rawQ.replaceAll("[^a-zA-Z0-9_]", "");
+                    url = tag.isEmpty() ? "https://www.instagram.com/explore/" : "https://www.instagram.com/explore/tags/" + tag + "/";
+                    pkg = "com.instagram.android";
+                } else if (app.equals("x") || app.contains("twitter")) {
+                    url = "https://x.com/search?q=" + enc;
+                } else if (app.contains("amazon")) {
+                    url = "https://www.amazon.in/s?k=" + enc;
+                    pkg = "in.amazon.mShop.android.shopping";
+                } else if (app.contains("flipkart")) {
+                    url = "https://www.flipkart.com/search?q=" + enc;
+                    pkg = "com.flipkart.android";
+                } else {
+                    return searchWebOnPhone(rawQ);
+                }
+                Intent appIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                appIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (pkg != null) {
+                    appIntent.setPackage(pkg);
+                }
+                try {
+                    startActivity(appIntent);
+                } catch (Exception ignored) {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                }
+                return "{\"ok\":true,\"message\":\"Searching " + app.replace("\"", "") + " for " + rawQ.replace("\"", "") + ".\"}";
+            } catch (Exception e) {
+                return "{\"ok\":false,\"message\":\"In-app search failed.\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String copyTextToClipboard(String text) {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("PaiGen Draft", text == null ? "" : text));
+                    return "{\"ok\":true}";
+                }
+                return "{\"ok\":false}";
+            } catch (Exception e) {
+                return "{\"ok\":false}";
+            }
+        }
+
+        @JavascriptInterface
+        public String composeSocialMessage(String platform, String recipient, String draftText) {
+            try {
+                String p = (platform == null ? "whatsapp" : platform.trim().toLowerCase(Locale.ROOT));
+                String msg = (draftText == null ? "" : draftText.trim());
+                String rec = (recipient == null ? "" : recipient.trim());
+                copyTextToClipboard(msg);
+                if (p.contains("whatsapp") || p.equals("wa")) {
+                    String enc = URLEncoder.encode(msg, "UTF-8");
+                    Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?text=" + enc));
+                    i.setPackage("com.whatsapp");
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        startActivity(i);
+                    } catch (Exception ignored) {
+                        openPhoneApp("whatsapp");
+                    }
+                    return "{\"ok\":true,\"await_confirm\":true,\"message\":\"WhatsApp draft staged (never auto-sent). Select " + rec.replace("\"", "") + " and tap Send.\"}";
+                }
+                openPhoneApp(p);
+                return "{\"ok\":true,\"await_confirm\":true,\"message\":\"Opened " + p.replace("\"", "") + " and copied draft. Open chat with " + rec.replace("\"", "") + ", paste, and confirm Send.\"}";
+            } catch (Exception e) {
+                return "{\"ok\":false,\"message\":\"Could not stage message draft.\"}";
             }
         }
 
