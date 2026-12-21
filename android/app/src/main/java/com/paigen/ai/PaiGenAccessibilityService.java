@@ -335,11 +335,34 @@ public class PaiGenAccessibilityService extends AccessibilityService {
         }
     }
 
+    private static final List<String> HIGH_RISK_TAP_TOKENS = Arrays.asList(
+        "pay now", "send money", "confirm payment", "place order",
+        "delete account", "factory reset", "uninstall", "transfer money",
+        "send otp", "submit payment"
+    );
+
+    private static boolean isBlockedTapLabel(String label) {
+        String low = (label == null ? "" : label).trim().toLowerCase(Locale.ROOT);
+        for (String tok : HIGH_RISK_TAP_TOKENS) {
+            if (low.contains(tok)) return true;
+        }
+        return false;
+    }
+
     public String tapByText(String query) {
         if (query == null || query.trim().isEmpty()) {
             return "{\"ok\":false,\"message\":\"Button text is empty.\"}";
         }
-        String needle = query.trim().toLowerCase(Locale.ROOT);
+        String raw = query.trim();
+        boolean confirmed = false;
+        if (raw.toLowerCase(Locale.ROOT).startsWith("confirm:")) {
+            confirmed = true;
+            raw = raw.substring(8).trim();
+        }
+        String needle = raw.toLowerCase(Locale.ROOT);
+        if (!confirmed && isBlockedTapLabel(needle)) {
+            return "{\"ok\":false,\"blocked\":true,\"message\":\"MuseSentinel blocked tapping high-risk button '" + raw.replace("\"", "") + "'. Say 'confirm: " + raw.replace("\"", "") + "' if intentional.\"}";
+        }
         try {
             AccessibilityNodeInfo root = getRootInActiveWindow();
             if (root == null) return "{\"ok\":false,\"message\":\"No active window.\"}";
@@ -348,14 +371,20 @@ public class PaiGenAccessibilityService extends AccessibilityService {
                 root.recycle();
                 return "{\"ok\":false,\"blocked\":true,\"message\":\"Blocked tapping inside sensitive banking/auth app.\"}";
             }
-            AccessibilityNodeInfo match = findMatchingNode(root, needle);
-            if (match == null) {
+            BestNode scored = new BestNode();
+            findBestMatchingNode(root, needle, needle.split("\\s+"), scored);
+            if (scored.node == null) {
                 root.recycle();
-                return "{\"ok\":false,\"message\":\"Could not find '" + query.trim().replace("\"", "") + "' on screen.\"}";
+                return "{\"ok\":false,\"message\":\"Could not find '" + raw.replace("\"", "") + "' on screen.\"}";
+            }
+            String matchedLabel = !scored.label.isEmpty() ? scored.label : raw;
+            if (!confirmed && isBlockedTapLabel(matchedLabel)) {
+                root.recycle();
+                return "{\"ok\":false,\"blocked\":true,\"message\":\"MuseSentinel blocked tapping '" + matchedLabel.replace("\"", "") + "'.\"}";
             }
             Rect bounds = new Rect();
-            match.getBoundsInScreen(bounds);
-            final AccessibilityNodeInfo clickTarget = AccessibilityNodeInfo.obtain(match);
+            scored.node.getBoundsInScreen(bounds);
+            final AccessibilityNodeInfo clickTarget = AccessibilityNodeInfo.obtain(scored.node);
             final float tx = bounds.exactCenterX();
             final float ty = bounds.exactCenterY();
             root.recycle();
@@ -370,30 +399,59 @@ public class PaiGenAccessibilityService extends AccessibilityService {
                     try { clickTarget.recycle(); } catch (Exception ignored) {}
                 }
             });
-            return "{\"ok\":true,\"message\":\"Hovering and tapping '" + query.trim().replace("\"", "") + "' on your phone.\"}";
+            return "{\"ok\":true,\"matched\":\"" + matchedLabel.replace("\"", "") + "\",\"message\":\"Hovering and tapping '" + matchedLabel.replace("\"", "") + "' on your phone.\"}";
         } catch (Exception e) {
             return "{\"ok\":false,\"message\":\"Tap failed.\"}";
         }
     }
 
-    private AccessibilityNodeInfo findMatchingNode(AccessibilityNodeInfo node, String needle) {
-        if (node == null) return null;
+    private static class BestNode {
+        AccessibilityNodeInfo node = null;
+        int score = 0;
+        String label = "";
+    }
+
+    private void findBestMatchingNode(AccessibilityNodeInfo node, String needle, String[] tokens, BestNode best) {
+        if (node == null) return;
         if (node.isVisibleToUser() && !node.isPassword()) {
-            String t = node.getText() != null ? node.getText().toString().toLowerCase(Locale.ROOT) : "";
-            String d = node.getContentDescription() != null ? node.getContentDescription().toString().toLowerCase(Locale.ROOT) : "";
-            if (t.equals(needle) || d.equals(needle) || t.contains(needle) || d.contains(needle)) {
-                return node;
+            String rawT = node.getText() != null ? node.getText().toString().trim() : "";
+            String rawD = node.getContentDescription() != null ? node.getContentDescription().toString().trim() : "";
+            String chosen = !rawT.isEmpty() ? rawT : rawD;
+            String t = rawT.toLowerCase(Locale.ROOT);
+            String d = rawD.toLowerCase(Locale.ROOT);
+            int score = 0;
+            if (t.equals(needle) || d.equals(needle)) {
+                score = 120;
+            } else if (t.startsWith(needle) || d.startsWith(needle)) {
+                score = 85;
+            } else if (t.contains(needle) || d.contains(needle)) {
+                score = 65;
+            } else if (tokens.length > 0 && (!t.isEmpty() || !d.isEmpty())) {
+                int hits = 0;
+                String combo = t + " " + d;
+                for (String tok : tokens) {
+                    if (tok.length() >= 2 && combo.contains(tok)) hits++;
+                }
+                if (hits > 0) score = hits * 22;
+            }
+            if (score > 0) {
+                if (node.isClickable()) score += 18;
+                if (node.isEditable()) score += 14;
+                if (chosen.length() <= 40) score += 6;
+                if (score > best.score) {
+                    best.score = score;
+                    best.node = node;
+                    best.label = chosen;
+                }
             }
         }
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo ch = node.getChild(i);
             if (ch != null) {
-                AccessibilityNodeInfo found = findMatchingNode(ch, needle);
-                if (found != null) return found;
+                findBestMatchingNode(ch, needle, tokens, best);
                 ch.recycle();
             }
         }
-        return null;
     }
 
     private boolean dispatchTapGesture(float x, float y) {

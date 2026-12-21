@@ -1556,6 +1556,25 @@ async def handle_owner_preferences(request: web.Request) -> web.Response:
     return web.json_response({"status": "success", "preferences": hub.get_preferences()})
 
 
+async def handle_phone_agent_step(request: web.Request) -> web.Response:
+    """Closed-loop Android Accessibility planner: observes live JSON tree -> returns next safe step."""
+    from paigen.brain.phone_agent import MusePhoneAgent
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"status": "error", "message": "Invalid JSON body"}, status=400)
+    goal = str(body.get("goal", "")).strip()
+    screen_state = body.get("screen_state") if isinstance(body.get("screen_state"), dict) else {}
+    history = body.get("history") if isinstance(body.get("history"), list) else []
+    agent = MusePhoneAgent(
+        model_name=controller.brain.model_name,
+        ollama_base_url=controller.brain.ollama_base_url,
+    )
+    loop = asyncio.get_event_loop()
+    step = await loop.run_in_executor(None, lambda: agent.plan_next_step(goal, screen_state, history))
+    return web.json_response({"status": "success", "step": step})
+
+
 def create_gateway_app() -> web.Application:
     app = web.Application(client_max_size=32 * 1024 * 1024, middlewares=[cors_middleware])
     app.router.add_get("/", handle_root)
@@ -1585,6 +1604,7 @@ def create_gateway_app() -> web.Application:
     app.router.add_post("/api/owner/drafts/{draft_id}/decision", handle_owner_draft_decision)
     app.router.add_get("/api/owner/preferences", handle_owner_preferences)
     app.router.add_post("/api/owner/preferences", handle_owner_preferences)
+    app.router.add_post("/api/agent/phone_step", handle_phone_agent_step)
     app.router.add_get("/api/sentinel/status", handle_sentinel_status)
     app.router.add_post("/api/sentinel/control", handle_sentinel_control)
     app.router.add_get("/api/sentinel/frame", handle_sentinel_frame)

@@ -524,6 +524,12 @@
           <button class="btn btn-ghost btn-sm" onclick="runPhoneOpQuick('scroll down')">Scroll Down</button>
           <button class="btn btn-ghost btn-sm" onclick="runPhoneOpQuick('go home')">Go Home</button>
         </div>
+        <div style="display:flex;gap:6px;margin-top:8px;">
+          <input id="phoneGoalInput" class="txt-input" style="font-size:11px;padding:7px 9px;" placeholder="Smart multi-step goal e.g. open linkedin and draft comment">
+          <button class="btn btn-cyan btn-sm" onclick="triggerSmartPhoneGoal()">Run</button>
+          <button class="btn btn-ghost btn-sm" onclick="stopPhoneAgent()">Stop</button>
+        </div>
+        <div id="phoneAgentTrace" style="font-size:10px;color:var(--muted);margin-top:6px;">Ready for compound commands (`open youtube then search python dsa`) or `agent: ...` loops.</div>
       </div>
 
       <div class="card">
@@ -1265,11 +1271,166 @@
       return null;
     }
 
+    let _phoneAgentStop = false;
+    function stopPhoneAgent() {
+      _phoneAgentStop = true;
+      const tr = document.getElementById('phoneAgentTrace');
+      if (tr) tr.innerText = 'Agent stopped by user.';
+    }
+    function _sleep(ms) { return new Promise(res => setTimeout(res, ms)); }
+
+    function splitCompoundSteps(raw) {
+      const s = String(raw || '').trim();
+      if (!/(?:\bthen\b|,\s*|\s+and\s+(?=(?:open|launch|search|google|scroll|swipe|tap|click|press|type|write|read|inspect|go\s+back|go\s+home|draft\s+comment|comment|mute|volume|flashlight|torch)))/i.test(s)) {
+        return [];
+      }
+      return s
+        .split(/\s*(?:\bthen\b|,|\band\s+(?=(?:open|launch|search|google|scroll|swipe|tap|click|press|type|write|read|inspect|go\s+back|go\s+home|draft\s+comment|comment|mute|volume|flashlight|torch)))\s*/i)
+        .map(p => p.trim())
+        .filter(Boolean);
+    }
+
+    async function runSmartPhonePlan(steps) {
+      _phoneAgentStop = false;
+      const traceEl = document.getElementById('phoneAgentTrace');
+      const results = [];
+      for (let i = 0; i < steps.length; i++) {
+        if (_phoneAgentStop) {
+          addChatMsg('mainChatBox', 'Stopped multi-step plan.', 'sys');
+          return;
+        }
+        const st = steps[i];
+        if (traceEl) traceEl.innerText = `Step ${i + 1}/${steps.length}: ${st}`;
+        const lowSt = st.toLowerCase();
+        // Special smart bridge: read visible post & stage LinkedIn/X comment draft for approval!
+        if (/^(?:draft\s+(?:a\s+)?comment|comment(?:\s+on\s+(?:this\s+)?post)?)$/.test(lowSt) && hasNative && PaiGenNative.phoneOperatorReadScreen) {
+          let scr = {};
+          try { scr = JSON.parse(PaiGenNative.phoneOperatorReadScreen()); } catch (e) {}
+          const snippet = scr.message || '';
+          const plat = (scr.package || '').toLowerCase().includes('twitter') ? 'x' : 'linkedin';
+          const draftPrompt = `draft a ${plat} comment about: ${snippet.slice(0, 420)}`;
+          try {
+            const r = await fetch(SERVER_URL + '/api/chat', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ query: draftPrompt, origin: 'mobile', target: 'auto' })
+            });
+            const j = await r.json();
+            const reply = j.reply || 'Drafted comment staged for approval.';
+            addChatMsg('mainChatBox', `[Step ${i + 1}/${steps.length}] ${reply}`, 'ai');
+            speakOut('Comment drafted and staged for your approval, sir.', 'en', null);
+            results.push(reply);
+          } catch (e) {
+            addChatMsg('mainChatBox', 'Screen read complete, but server offline to draft comment.', 'sys');
+          }
+          continue;
+        }
+
+        const r = tryExecuteLocalPhoneAction(st);
+        if (r) {
+          results.push(r.reply);
+          addChatMsg('mainChatBox', `[Step ${i + 1}/${steps.length}] ${r.reply}`, r.ok ? 'ai' : 'sys');
+          if (i === 0 || i === steps.length - 1) speakOut(r.reply, 'en', null);
+          if (r.blocked) break;
+          await _sleep(/^(?:open|launch|search|google|youtube)/i.test(st) ? 1600 : 750);
+        } else {
+          addChatMsg('mainChatBox', `[Step ${i + 1}/${steps.length}] Forwarding '${st}' to brain...`, 'sys');
+          break;
+        }
+      }
+      if (traceEl && !_phoneAgentStop) traceEl.innerText = `Completed ${results.length}/${steps.length} step(s).`;
+    }
+
+    async function runAiPhoneGoal(goal) {
+      if (!hasNative || !PaiGenNative.isPhoneOperatorEnabled || !PaiGenNative.isPhoneOperatorEnabled()) {
+        const msg = 'Enable Settings -> Accessibility -> PaiGen AI Operator first for smart screen-aware AI goals.';
+        addChatMsg('mainChatBox', msg, 'sys');
+        speakOut(msg, 'en', null);
+        return;
+      }
+      _phoneAgentStop = false;
+      const traceEl = document.getElementById('phoneAgentTrace');
+      const history = [];
+      for (let stepNum = 1; stepNum <= 6; stepNum++) {
+        if (_phoneAgentStop) {
+          addChatMsg('mainChatBox', 'Smart AI agent stopped.', 'sys');
+          return;
+        }
+        let scr = {};
+        try { scr = JSON.parse(PaiGenNative.phoneOperatorReadScreen()); } catch (e) {}
+        if (traceEl) traceEl.innerText = `AI Loop ${stepNum}/6: Observing ${scr.package || 'screen'}...`;
+        let step;
+        try {
+          const resp = await fetch(SERVER_URL + '/api/agent/phone_step', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ goal, screen_state: scr, history })
+          });
+          const data = await resp.json();
+          step = data.step || { action: 'done', reason: 'Finished.' };
+        } catch (e) {
+          addChatMsg('mainChatBox', 'Local AI planner unreachable; try offline compound steps like `open youtube then scroll down`.', 'sys');
+          return;
+        }
+        if (step.action === 'blocked') {
+          addChatMsg('mainChatBox', '[MuseSentinel Blocked] ' + (step.reason || 'High-risk action refused.'), 'sys');
+          speakOut('Blocked unsafe action, sir.', 'en', null);
+          return;
+        }
+        if (step.action === 'done') {
+          addChatMsg('mainChatBox', `Done: ${step.reason || 'Goal complete.'}`, 'ai');
+          speakOut(step.reason || 'Goal complete, sir.', 'en', null);
+          if (traceEl) traceEl.innerText = `Finished in ${stepNum} step(s): ${step.reason || 'done'}`;
+          return;
+        }
+        let out = { ok: false, message: '' };
+        try {
+          if (step.action === 'open_app') out = JSON.parse(PaiGenNative.openPhoneApp(step.target));
+          else if (step.action === 'tap_text') out = JSON.parse(PaiGenNative.phoneOperatorTapText(step.target));
+          else if (step.action === 'scroll') out = JSON.parse(PaiGenNative.phoneOperatorScroll(step.target || 'down'));
+          else if (step.action === 'type') out = JSON.parse(PaiGenNative.phoneOperatorType(step.text || step.target));
+          else if (step.action === 'nav') out = JSON.parse(PaiGenNative.phoneOperatorNav(step.target || 'back'));
+          else if (step.action === 'search_youtube') out = JSON.parse(PaiGenNative.searchYouTubeOnPhone(step.text || step.target));
+          else if (step.action === 'search_web') out = JSON.parse(PaiGenNative.searchWebOnPhone(step.text || step.target));
+          else if (step.action === 'stage_comment') {
+            await runSmartPhonePlan(['draft comment']);
+            out = { ok: true, message: 'Staged comment draft for approval.' };
+          }
+        } catch (e) { out = { ok: false, message: String(e) }; }
+        history.push(`${step.action}:${step.target || step.text || ''} -> ${out.ok ? 'ok' : 'fail'}`);
+        addChatMsg('mainChatBox', `[AI ${stepNum}/6] ${step.reason || step.action} — ${out.message}`, out.ok ? 'ai' : 'sys');
+        if (traceEl) traceEl.innerText = `AI Loop ${stepNum}/6: ${step.action}(${step.target || ''})`;
+        await _sleep(step.action === 'open_app' || step.action.startsWith('search_') ? 1800 : 900);
+      }
+      if (traceEl) traceEl.innerText = 'Reached max 6 safe steps.';
+    }
+
+    function triggerSmartPhoneGoal() {
+      const inp = document.getElementById('phoneGoalInput');
+      const g = (inp ? inp.value : '').trim();
+      if (!g) return;
+      if (inp) inp.value = '';
+      switchTab('tab-core');
+      addChatMsg('mainChatBox', g, 'user');
+      sendMainQuery(g.startsWith('agent:') ? g : 'agent: ' + g);
+    }
+
     async function sendMainQuery(query) {
       stopSpeechQueue();
       const targetSel = document.getElementById('cfgChatTarget');
       const selectedTarget = targetSel ? targetSel.value : 'auto';
       const low = String(query || '').toLowerCase();
+
+      if (/^stop\s+(?:agent|plan|hover)$/.test(low.trim())) {
+        stopPhoneAgent();
+        if (hasNative && PaiGenNative.phoneOperatorHover) PaiGenNative.phoneOperatorHover(false);
+        return;
+      }
+
+      // Autonomous Screen-Aware Phone Goal Loop (`agent: <goal>` or `phone agent: <goal>`)
+      const agentM = String(query || '').match(/^(?:phone\s+)?agent\s*:\s*(.+)$/i);
+      if (agentM && hasNative && selectedTarget !== 'pc') {
+        await runAiPhoneGoal(agentM[1].trim());
+        return;
+      }
 
       const explicitPc = /\b(?:on|in)\s+(?:my\s+)?(?:pc|laptop|computer)\b/.test(low);
       const explicitPhone = /\b(?:on|in)\s+(?:my\s+)?(?:phone|mobile|device)\b/.test(low);
@@ -1277,6 +1438,15 @@
       const wantPhoneOnly = selectedTarget === 'phone' || (explicitPhone && !explicitPc && !explicitBoth);
       const wantPcOnly = selectedTarget === 'pc' || (explicitPc && !explicitPhone && !explicitBoth);
       const wantBoth = selectedTarget === 'both' || explicitBoth;
+
+      // Multi-Step Offline-Capable Phone Chainer (e.g. "open youtube then scroll down", "open linkedin and draft comment")
+      if (hasNative && !explicitPc && !wantPcOnly && !wantBoth) {
+        const steps = splitCompoundSteps(query);
+        if (steps.length >= 2) {
+          await runSmartPhonePlan(steps);
+          return;
+        }
+      }
 
       // 1. Smart Phone Action (instant, works offline!)
       let phoneRes = null;
