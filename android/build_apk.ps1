@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # PaiGen AI — Pure Android SDK APK Compiler & Signer (Zero-Gradle Fast Build)
 # Uses Android SDK (aapt2, d8, zipalign, apksigner) + Android Studio JBR JDK
 # ==============================================================================
@@ -98,3 +98,4 @@ $CloudStampPath = Join-Path (Split-Path $Root -Parent) "vercel_cloud\release_man
 
 $SizeMB = [math]::Round((Get-Item $FinalApk).Length / 1KB, 1)
 Write-Host "`n[+] SUCCESS! Built & verified signed APK: $FinalApk ($SizeMB KB)"
+Write-Host "[i] Remember to commit android/dist/* AND vercel_cloud/release_manifest.json together for Render OTA."

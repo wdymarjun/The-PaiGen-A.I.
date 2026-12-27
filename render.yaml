@@ -8,11 +8,21 @@ services:
     startCommand: python api/index.py
     healthCheckPath: /api/ping
     autoDeploy: true
+    buildFilter:
+      paths:
+        - vercel_cloud/**
+        - paigen/**
+        - android/dist/**
+        - android/app/src/main/assets/index.html
+      ignoredPaths:
+        - "**/*.md"
     envVars:
       - key: PAIGEN_CLOUD_TOKEN
         generateValue: true
       - key: PAIGEN_RUNTIME
         value: render
+      - key: PAIGEN_RENDER_LAZY_CORE
+        value: "1"
       - key: PYTHONUNBUFFERED
         value: "1"
       - key: GEMINI_API_KEY

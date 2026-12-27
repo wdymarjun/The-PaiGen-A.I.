@@ -17,7 +17,9 @@ Unified Continuous Server (Render Web Service) & Serverless Fallback (Vercel):
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import base64
+from collections import OrderedDict
 import datetime
+import gc
 import hashlib
 import hmac
 import json
@@ -30,7 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # ─── Mount Full PaiGen System Architecture When Available (Render Repo Clone) ─
 _THIS_FILE = Path(__file__).resolve()
@@ -110,6 +112,7 @@ def _init_parent_core() -> bool:
             _HUMAN_CONDITION = HumanConditionRegistry
             _HISTORICAL_ADVISOR = HistoricalAdvisor
             PARENT_CORE_OK = True
+            gc.collect()
             return True
         except Exception as exc:
             print(f"[WARN] Full PaiGen core disabled (lite relay fallback): {exc}", flush=True)
@@ -118,8 +121,21 @@ def _init_parent_core() -> bool:
         _CORE_LOCK.release()
 
 
+def _should_eager_init_core() -> bool:
+    """Keep 512 MB Render free instances light at boot (~35 MB RSS) unless explicitly opted in."""
+    if os.getenv("PAIGEN_RENDER_EAGER_CORE", "").strip() == "1":
+        return True
+    if os.getenv("PAIGEN_RUNTIME", "").lower() == "render":
+        return False
+    if os.getenv("PAIGEN_RENDER_LAZY_CORE", "").strip() == "1":
+        return False
+    return True
+
+
 def _start_parent_core_async():
-    """Warms full PaiGen ML/Cognitive core in background so HTTP port binds immediately."""
+    """Warms full PaiGen ML/Cognitive core in background when eager init is enabled."""
+    if not _should_eager_init_core():
+        return
     if PARENT_CORE_OK or _CORE_LOCK.locked():
         return
     threading.Thread(
@@ -129,10 +145,39 @@ def _start_parent_core_async():
     ).start()
 
 
-# ─── Persistent State Store (Upstash Redis REST or Warm In-Memory Fallback) ──
-_MEM_KV: Dict[str, Any] = {}
+# ─── Persistent State Store (Upstash Redis REST or Thread-Safe Bounded Memory) ──
+_MEM_KV: Dict[str, Tuple[Any, float]] = {}
+_MEM_LOCK = threading.RLock()
+_MAX_MEM_KEYS = 256
 _MEM_QUEUE: List[Dict[str, Any]] = []
 _QUEUE_LOCK = threading.Lock()
+_CLOUD_TTS_CACHE: "OrderedDict[str, bytes]" = OrderedDict()
+_TTS_CACHE_LOCK = threading.Lock()
+_TTS_CACHE_MAX_ITEMS = 16
+_TTS_CACHE_MAX_BYTES = 6 * 1024 * 1024  # 6 MB hard cap to avoid 512 MB Render OOM
+_HASH_CACHE_LOCK = threading.Lock()
+_FILE_HASH_CACHE: Dict[str, Tuple[int, int, str]] = {}
+_MAX_BODY_BYTES = 16 * 1024 * 1024
+_MAX_RECORDING_BODY_BYTES = 25 * 1024 * 1024
+
+
+def _safe_int(val: Any, default: int, min_val: int = 0, max_val: int = 1000) -> int:
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(min_val, min(max_val, n))
+
+
+def _prune_mem_kv_locked(now: float) -> None:
+    expired = [k for k, (_, exp) in _MEM_KV.items() if now > exp]
+    for k in expired:
+        _MEM_KV.pop(k, None)
+    if len(_MEM_KV) > _MAX_MEM_KEYS:
+        # Evict keys closest to expiry first (keeps durable feeds/calls over stale command results)
+        by_exp = sorted(_MEM_KV.items(), key=lambda kv: kv[1][1])
+        for k, _ in by_exp[: len(_MEM_KV) - _MAX_MEM_KEYS]:
+            _MEM_KV.pop(k, None)
 
 
 class StateStore:
@@ -155,24 +200,28 @@ class StateStore:
             return json.loads(resp.read().decode("utf-8")).get("result")
 
     def set_json(self, key: str, value: Any, ex: int = 300):
-        payload = json.dumps(value, ensure_ascii=False)
         if self.use_redis:
+            payload = json.dumps(value, ensure_ascii=False)
             self._redis_cmd(["SET", key, payload, "EX", ex])
         else:
-            _MEM_KV[key] = (value, time.time() + ex)
+            now = time.time()
+            with _MEM_LOCK:
+                _MEM_KV[key] = (value, now + ex)
+                _prune_mem_kv_locked(now)
 
     def get_json(self, key: str) -> Any:
         if self.use_redis:
             raw = self._redis_cmd(["GET", key])
             return json.loads(raw) if raw else None
-        entry = _MEM_KV.get(key)
-        if not entry:
-            return None
-        val, exp = entry
-        if time.time() > exp:
-            _MEM_KV.pop(key, None)
-            return None
-        return val
+        with _MEM_LOCK:
+            entry = _MEM_KV.get(key)
+            if not entry:
+                return None
+            val, exp = entry
+            if time.time() > exp:
+                _MEM_KV.pop(key, None)
+                return None
+            return val
 
     def push_cmd(self, cmd: Dict[str, Any]):
         if self.use_redis:
@@ -841,13 +890,24 @@ class handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _read_body_bytes(self) -> bytes:
-        length = int(self.headers.get("Content-Length", "0") or 0)
+    def _read_body_bytes(self, max_bytes: int = _MAX_BODY_BYTES) -> bytes:
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_len or 0)
+        except ValueError:
+            raise ValueError("Invalid Content-Length header")
+        if length < 0:
+            raise ValueError("Negative Content-Length header")
+        if length > max_bytes:
+            raise OverflowError(f"Payload exceeds {max_bytes} byte limit")
         return self.rfile.read(length) if length > 0 else b""
 
-    def _read_json(self) -> Dict[str, Any]:
-        raw = self._read_body_bytes().decode("utf-8", errors="ignore")
-        return json.loads(raw) if raw.strip() else {}
+    def _read_json(self, max_bytes: int = _MAX_BODY_BYTES) -> Dict[str, Any]:
+        raw = self._read_body_bytes(max_bytes=max_bytes).decode("utf-8", errors="ignore")
+        if not raw.strip():
+            return {}
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
 
     def _read_form_or_json(self, qs: Dict[str, List[str]]) -> Dict[str, Any]:
         raw = self._read_body_bytes().decode("utf-8", errors="ignore")
@@ -891,6 +951,62 @@ class handler(BaseHTTPRequestHandler):
         self._cors_headers()
         self.end_headers()
 
+    def do_HEAD(self):
+        """Supports uptime probes and Render HEAD health checks without 501 errors."""
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if path in ("/", "/index.html"):
+            body = CLOUD_HTML.encode("utf-8")
+            self.send_response(200)
+            self._cors_headers()
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            return
+        if path == "/api/ping":
+            self.send_response(200)
+            self._cors_headers()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.end_headers()
+            return
+        if path == "/api/app/version":
+            body = json.dumps(_get_app_version_manifest(), ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self._cors_headers()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            return
+        if path == "/api/app/apk":
+            apk_path = _REPO_ROOT / "android" / "dist" / "PaiGen-AI.apk"
+            if not apk_path.exists():
+                self.send_response(404)
+                self._cors_headers()
+                self.end_headers()
+                return
+            self.send_response(200)
+            self._cors_headers()
+            self.send_header("Content-Type", "application/vnd.android.package-archive")
+            self.send_header("Content-Length", str(apk_path.stat().st_size))
+            self.end_headers()
+            return
+        if path == "/api/app/bundle":
+            bundle_path = _REPO_ROOT / "android" / "app" / "src" / "main" / "assets" / "index.html"
+            if not bundle_path.exists():
+                self.send_response(404)
+                self._cors_headers()
+                self.end_headers()
+                return
+            self.send_response(200)
+            self._cors_headers()
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(bundle_path.stat().st_size))
+            self.end_headers()
+            return
+        self.send_response(404)
+        self._cors_headers()
+        self.end_headers()
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -901,8 +1017,11 @@ class handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/ping":
+            # Never trigger heavy ML/chromadb import during frequent Render /api/ping health checks
             warming_up = _CORE_LOCK.locked() and not PARENT_CORE_OK
-            core_ok = PARENT_CORE_OK if warming_up else _init_parent_core()
+            core_ok = PARENT_CORE_OK
+            if not core_ok and not warming_up and _should_eager_init_core():
+                core_ok = _init_parent_core()
             hb = STORE.get_json("paigen:pc_heartbeat") or {}
             self._send_json({
                 "status": "online",
@@ -910,6 +1029,7 @@ class handler(BaseHTTPRequestHandler):
                 "runtime": os.getenv("PAIGEN_RUNTIME", "vercel"),
                 "architecture": "full_paigen_v5" if core_ok else "relay_lite",
                 "parent_brain": core_ok,
+                "lazy_core": not _should_eager_init_core(),
                 "warming_up": warming_up,
                 "pc_online": _is_pc_online(),
                 "pc_hostname": hb.get("hostname", "PC Offline"),
@@ -919,39 +1039,36 @@ class handler(BaseHTTPRequestHandler):
 
         # Note: Twilio/Exotel fetch <Play>/api/audio/tts without Bearer header unless ?token= passed
         if path == "/api/audio/tts":
-            text = (qs.get("text") or [""])[0]
+            text = (qs.get("text") or [""])[0].strip()
             if not text:
                 self._send_json({"status": "error", "message": "Missing text"}, status=400)
                 return
             voice_ov = ((qs.get("voice") or [""])[0]).strip().lower()
             rate_ov = ((qs.get("rate") or [""])[0]).strip() or "+6%"
             pitch_ov = ((qs.get("pitch") or [""])[0]).strip() or "-5Hz"
-            has_deva = any("\u0900" <= c <= "\u097F" for c in text)
             if voice_ov == "madhur":
                 target_voice = "hi-IN-MadhurNeural"
             else:
                 # Unified J.A.R.V.I.S. multilingual male voice (identical timbre for EN, Hinglish & Hindi!)
                 target_voice = "en-AU-WilliamMultilingualNeural"
 
-            # Fast RAM LRU cache for repeated phrases/greetings (<2ms)
-            global _CLOUD_TTS_CACHE
-            try:
-                _CLOUD_TTS_CACHE
-            except NameError:
-                _CLOUD_TTS_CACHE = {}
+            # Byte-bounded LRU cache for repeated phrases/greetings (<2ms, capped at 6 MB)
             ck = f"{target_voice}|{rate_ov}|{pitch_ov}|{text[:2200]}"
-            cached_mp3 = _CLOUD_TTS_CACHE.get(ck)
-            if cached_mp3:
+            with _TTS_CACHE_LOCK:
+                cached_mp3 = _CLOUD_TTS_CACHE.get(ck)
+                if cached_mp3 is not None:
+                    _CLOUD_TTS_CACHE.move_to_end(ck)
+            if cached_mp3 is not None:
                 self._send_bytes(cached_mp3, "audio/mpeg")
                 return
 
+            headers_sent = False
             try:
                 import asyncio as _aio
                 import edge_tts as _edge_tts
 
                 # Stream MP3 frames immediately via chunked HTTP response (~250-450ms TTFB!)
                 candidates = [target_voice, "en-US-BrianMultilingualNeural", "en-US-AndrewMultilingualNeural"]
-                headers_sent = False
                 full_buf = bytearray()
 
                 async def _stream_edge(v_name: str) -> bool:
@@ -962,7 +1079,8 @@ class handler(BaseHTTPRequestHandler):
                         if chunk.get("type") == "audio" and chunk.get("data"):
                             data = chunk["data"]
                             got_any = True
-                            full_buf.extend(data)
+                            if len(full_buf) + len(data) <= _TTS_CACHE_MAX_BYTES:
+                                full_buf.extend(data)
                             if not headers_sent:
                                 self.send_response(200)
                                 self.send_header("Content-Type", "audio/mpeg")
@@ -976,28 +1094,41 @@ class handler(BaseHTTPRequestHandler):
                             self.wfile.flush()
                     return got_any
 
-                ok = False
+                last_err = None
                 for cand in candidates:
                     try:
-                        ok = _aio.run(_stream_edge(cand))
+                        ok = _aio.run(_aio.wait_for(_stream_edge(cand), timeout=18.0))
                         if ok:
                             break
-                    except Exception:
+                    except Exception as cand_exc:
+                        last_err = cand_exc
                         if headers_sent:
                             break
                         continue
 
                 if headers_sent:
-                    self.wfile.write(b"0\r\n\r\n")
-                    self.wfile.flush()
+                    try:
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
                     if full_buf:
-                        if len(_CLOUD_TTS_CACHE) > 96:
-                            _CLOUD_TTS_CACHE.pop(next(iter(_CLOUD_TTS_CACHE)))
-                        _CLOUD_TTS_CACHE[ck] = bytes(full_buf)
+                        entry_bytes = bytes(full_buf)
+                        with _TTS_CACHE_LOCK:
+                            _CLOUD_TTS_CACHE[ck] = entry_bytes
+                            _CLOUD_TTS_CACHE.move_to_end(ck)
+                            total_b = sum(len(v) for v in _CLOUD_TTS_CACHE.values())
+                            while len(_CLOUD_TTS_CACHE) > _TTS_CACHE_MAX_ITEMS or total_b > _TTS_CACHE_MAX_BYTES:
+                                _, evicted = _CLOUD_TTS_CACHE.popitem(last=False)
+                                total_b -= len(evicted)
                     return
-                self._send_json({"status": "error", "message": "edge-tts returned empty audio"}, status=502)
+                err_msg = f"edge-tts failed: {last_err}" if last_err else "edge-tts returned empty audio"
+                emit_log("WARN", "TTS", err_msg, {"voice": target_voice})
+                self._send_json({"status": "error", "message": err_msg}, status=502)
             except Exception as e:
-                self._send_json({"status": "error", "message": f"edge-tts failed: {e}"}, status=500)
+                emit_log("ERROR", "TTS", f"edge-tts crashed: {e}", {"voice": target_voice})
+                if not headers_sent:
+                    self._send_json({"status": "error", "message": f"edge-tts failed: {e}"}, status=500)
             return
 
         if path == "/api/app/version":
@@ -1017,14 +1148,19 @@ class handler(BaseHTTPRequestHandler):
             if not apk_path.exists():
                 self._send_json({"status": "error", "message": "APK binary not found"}, status=404)
                 return
-            data = apk_path.read_bytes()
+            apk_size = apk_path.stat().st_size
             self.send_response(200)
             self._cors_headers()
             self.send_header("Content-Type", "application/vnd.android.package-archive")
             self.send_header("Content-Disposition", 'attachment; filename="PaiGen-AI.apk"')
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(apk_size))
             self.end_headers()
-            self.wfile.write(data)
+            with open(apk_path, "rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
             return
 
         if not self._authorized():
@@ -1033,7 +1169,7 @@ class handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/logs":
-            limit = int((qs.get("limit") or ["50"])[0] or 50)
+            limit = _safe_int((qs.get("limit") or ["50"])[0], 50, 1, 150)
             logs = STORE.get_json("paigen:logs") or []
             self._send_json({"status": "success", "count": len(logs[:limit]), "logs": logs[:limit]})
             return
@@ -1043,7 +1179,7 @@ class handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/chat/history":
-            limit = int((qs.get("limit") or ["40"])[0] or 40)
+            limit = _safe_int((qs.get("limit") or ["40"])[0], 40, 1, 80)
             feed = STORE.get_json("paigen:chat_feed") or []
             self._send_json({"status": "success", "messages": feed[-limit:]})
             return
@@ -1224,7 +1360,15 @@ class handler(BaseHTTPRequestHandler):
             self._handle_twiml_turn(qs)
             return
 
-        data = self._read_json()
+        max_body = _MAX_RECORDING_BODY_BYTES if path == "/api/telephony/recording" else _MAX_BODY_BYTES
+        try:
+            data = self._read_json(max_bytes=max_body)
+        except OverflowError as exc:
+            self._send_json({"status": "error", "message": str(exc)}, status=413)
+            return
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._send_json({"status": "error", "message": f"Invalid request body: {exc}"}, status=400)
+            return
         is_render = os.getenv("PAIGEN_RUNTIME", "").lower() == "render"
         wait_long = 22.0 if is_render else 8.5
 
@@ -1380,12 +1524,12 @@ class handler(BaseHTTPRequestHandler):
 
         if path == "/api/uplink/screen":
             if data.get("b64"):
-                STORE.set_json("paigen:latest_screen", {"b64": data["b64"], "ts": time.time()}, ex=120)
+                STORE.set_json("paigen:latest_screen", {"b64": data["b64"], "ts": time.time()}, ex=45)
             self._send_json({"status": "ok"})
             return
 
         if path == "/api/uplink/sentinel":
-            ch = int(data.get("channel", 2) or 2)
+            ch = _safe_int(data.get("channel", 2), 2, 1, 16)
             st = data.get("status")
             if isinstance(st, dict):
                 st_copy = dict(st)
@@ -1393,8 +1537,8 @@ class handler(BaseHTTPRequestHandler):
                 STORE.set_json("paigen:sentinel_status", st_copy, ex=120)
             if data.get("b64"):
                 payload = {"b64": data["b64"], "channel": ch, "ts": time.time()}
-                STORE.set_json(f"paigen:sentinel_frame:{ch}", payload, ex=120)
-                STORE.set_json("paigen:sentinel_frame", payload, ex=120)
+                STORE.set_json(f"paigen:sentinel_frame:{ch}", payload, ex=45)
+                STORE.set_json("paigen:sentinel_frame", payload, ex=45)
             self._send_json({"status": "ok"})
             return
 
@@ -1647,6 +1791,27 @@ class handler(BaseHTTPRequestHandler):
         self._send_json({"status": "error", "message": f"Unknown route {path}"}, status=404)
 
 
+def _cached_sha256_file(path: Path) -> Tuple[str, int]:
+    """Computes streaming 64 KB SHA-256 cached by (mtime_ns, size) — zero full-file RAM spikes."""
+    st = path.stat()
+    key = str(path)
+    with _HASH_CACHE_LOCK:
+        hit = _FILE_HASH_CACHE.get(key)
+        if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            return hit[2], st.st_size
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    hex_val = digest.hexdigest()
+    with _HASH_CACHE_LOCK:
+        _FILE_HASH_CACHE[key] = (st.st_mtime_ns, st.st_size, hex_val)
+    return hex_val, st.st_size
+
+
 def _get_app_version_manifest() -> Dict[str, Any]:
     """Builds live OTA bundle & native APK version manifest for connected Android clients."""
     ver_path = _REPO_ROOT / "android" / "dist" / "version.json"
@@ -1668,13 +1833,11 @@ def _get_app_version_manifest() -> Dict[str, Any]:
             manifest.update(json.loads(ver_path.read_text(encoding="utf-8-sig")))
         except Exception:
             pass
-    # Always compute live bundle hash so index.html edits push immediately over OTA
+    # Always compute live cached hashes so index.html and APK edits push immediately over OTA
     if bundle_path.exists():
-        manifest["bundle_sha256"] = hashlib.sha256(bundle_path.read_bytes()).hexdigest()
+        manifest["bundle_sha256"], _ = _cached_sha256_file(bundle_path)
     if apk_path.exists():
-        apk_bytes = apk_path.read_bytes()
-        manifest["apk_sha256"] = hashlib.sha256(apk_bytes).hexdigest()
-        manifest["apk_size"] = len(apk_bytes)
+        manifest["apk_sha256"], manifest["apk_size"] = _cached_sha256_file(apk_path)
     return manifest
 
 
