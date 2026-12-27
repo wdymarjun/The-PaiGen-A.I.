@@ -299,7 +299,7 @@ class MusePhoneAgent:
         if msg_cue:
             plat = next((canonical for key, canonical in _SOCIAL_PLATFORMS if key in low), "whatsapp")
             rec_m = re.search(r"(?:to|message|text|dm|reply to|respond to)\s+([a-z][a-z0-9 ._]{1,28}?)(?:\s+on\s+|\s+saying\s+|\s+that\s+|\s*[:,-]|$)", low)
-            recipient = rec_m.group(1).strip() if rec_m else ""
+            recipient = re.sub(r"^(?:to|for)\s+", "", rec_m.group(1).strip()).strip() if rec_m else ""
             body_m = re.search(r"(?:saying|that|message\s*[:=])\s+(.+)$", clean, re.I)
             draft = body_m.group(1).strip() if body_m else ""
             if recipient in ("him", "her", "them", "it", "someone", ""):
@@ -419,6 +419,38 @@ class MusePhoneAgent:
         web_m = re.search(r"(?:google|search\s+web|search\s+for)\s+(.+)$", low)
         if web_m and "search_web" not in h_low:
             return {"action": "search_web", "target": web_m.group(1).strip(), "text": web_m.group(1).strip(), "reason": "Open web search directly."}
+
+        # Direct scroll / swipe navigation fast path
+        scr_m = re.match(r"^(?:scroll|swipe)\s+(up|down|left|right)\b", low)
+        if scr_m and "scroll:" not in h_low:
+            direction = scr_m.group(1)
+            return {"action": "scroll", "target": direction, "text": "", "reason": f"Scroll screen {direction}."}
+
+        # Social message staging + ambiguous recipient disambiguation (NEVER auto-sends!)
+        msg_cue = any(k in low for k in ("send message", "message ", "text ", "dm ", "reply to ", "respond to "))
+        if msg_cue and "compose_message" not in h_low and "await_confirm_send" not in h_low:
+            plat = next((canonical for key, canonical in _SOCIAL_PLATFORMS if key in low), "whatsapp")
+            rec_m = re.search(
+                r"(?:to|message|text|dm|reply to|respond to)\s+([a-z][a-z0-9 ._]{1,28}?)(?:\s+on\s+|\s+saying\s+|\s+that\s+|\s*[:,-]|$)",
+                low,
+            )
+            recipient = re.sub(r"^(?:to|for)\s+", "", rec_m.group(1).strip()).strip() if rec_m else ""
+            body_m = re.search(r"(?:saying|that|message\s*[:=])\s+(.+)$", goal, re.I)
+            draft = body_m.group(1).strip() if body_m else ""
+            if recipient in ("him", "her", "them", "it", "someone", ""):
+                return {
+                    "action": "clarify",
+                    "target": plat,
+                    "text": draft,
+                    "reason": f"Which exact contact on {plat.title()} should I draft this message for, sir?",
+                }
+            return {
+                "action": "compose_message",
+                "target": plat,
+                "recipient": recipient,
+                "text": draft,
+                "reason": f"Open {plat.title()} and stage draft for {recipient} (paused before Send).",
+            }
 
         # Match visible button directly when goal says "tap/open/click <label>"
         tap_m = re.match(r"^(?:tap|click|press|hit)\s+(.+)$", low)
