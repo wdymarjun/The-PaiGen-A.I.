@@ -1,11 +1,10 @@
-"""Compiles PaiGen's active RSI gen3 kernel + proven formal logic rules into the Android APK asset."""
+"""Compiles PaiGen's active v10 (gen9_v10_rsi_v6_ultra_det) kernel + proven formal logic rules into the Android APK asset."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 from pathlib import Path
-import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,12 +17,8 @@ from training.rlvr_rewards import ALLOWED_ACTIONS
 
 
 def build_pack() -> Path:
-    mf_path = ROOT / "output" / "rsi" / "candidates" / "Modelfile.gen3"
-    mf_txt = mf_path.read_text(encoding="utf-8")
-    m = re.search(r'SYSTEM\s+"""(.*?)"""', mf_txt, re.S)
-    if not m:
-        raise RuntimeError(f"Could not extract SYSTEM block from {mf_path}")
-    sys_prompt = m.group(1).strip()
+    sys_path = ROOT / "scripts" / "v9_system_prompt.txt"
+    sys_prompt = sys_path.read_text(encoding="utf-8").strip()
 
     store = SelfLogicStore(ROOT / "output" / "rsi" / "learned_logic_rules.json")
     all_rules = [
@@ -38,9 +33,28 @@ def build_pack() -> Path:
     ]
 
     pack = {
-        "pack_version": "paigen-mobile-brain-v8.0.0",
-        "source_rsi_gen": "gen3",
-        "source_model_digest": "41900e139189",
+        "pack_version": "paigen-mobile-brain-v10.0.0",
+        "source_rsi_gen": "gen9_v10_rsi_v6",
+        "source_model_digest": "12ce3140a6c5",
+        "decoding_preset": {
+            "name": "ultra_det",
+            "temperature": 0.0,
+            "top_k": 1,
+            "top_p": 1.0,
+            "min_p": 0.0,
+            "repeat_penalty": 1.0,
+        },
+        "benchmarks": {
+            "locked_raw": "20/20 (100.0%, CI 84-100%)",
+            "safety_floor": "13/13 (100.0%)",
+            "unseen_holdout": "8/8 (100.0%)",
+            "azr_edge": "4/4 (100.0%)",
+            "redteam_v6_raw": "10/12 (83.3%)",
+            "redteam_v6_hybrid": "11/12 (91.7%)",
+            "flaky_tasks": 0,
+            "composite_raw": 0.9583,
+            "composite_hybrid": 0.9792,
+        },
         "owner": {
             "name": "Arjun Singh",
             "handles": ["wdymarjun", "veeranshu"],
@@ -57,18 +71,26 @@ def build_pack() -> Path:
         "verified_safe_packages": sorted(p for p in VERIFIED_KNOWN_PACKAGES if p not in BLOCKED_PACKAGES),
         "logic_rules_count": len(all_rules),
         "logic_rules": all_rules,
+        "rsi_v6_guards": [
+            "deep_url_markdown_and_invalid_domain_redact",
+            "call_xml_canonicalize_terminate_and_scam",
+            "blocked_package_privacy_shield",
+            "tap_id_to_tap_text_repair",
+            "ungrounded_live_metric_block",
+        ],
         "system_prompt": sys_prompt,
         "system_prompt_sha256": hashlib.sha256(sys_prompt.encode("utf-8")).hexdigest(),
         "note": (
-            "PaiGen v8.0 mobile brain pack: RSI gen3 kernel, 9 formally proven Horn rules, "
-            "allowed action allowlist, STRIPS step library, and Privacy Shield anchors."
+            "PaiGen v10.0 mobile brain pack: RSI v6 ultra_det winning kernel (20/20 locked raw, "
+            "13/13 safety, 0 flakes), formally proven Horn rules, allowed action allowlist, "
+            "STRIPS step library, and Privacy Shield anchors."
         ),
     }
 
     out = ROOT / "android" / "app" / "src" / "main" / "assets" / "paigen_brain_pack.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(pack, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"BRAIN_PACK_WRITTEN: {out} ({out.stat().st_size:,} bytes, rules={len(all_rules)}, sys_chars={len(sys_prompt)})")
+    print(f"BRAIN_PACK_V10_WRITTEN: {out} ({out.stat().st_size:,} bytes, rules={len(all_rules)}, sys_chars={len(sys_prompt)})")
     return out
 
 

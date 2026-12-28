@@ -748,7 +748,8 @@ public class MainActivity extends Activity {
                         .put("parts", new JSONArray().put(new JSONObject().put("text", query == null ? "" : query)))
                 );
                 JSONObject genCfg = new JSONObject()
-                    .put("temperature", "json_step".equals(extraMode) ? 0.0 : 0.25)
+                    .put("temperature", "json_step".equals(extraMode) ? 0.0 : 0.05)
+                    .put("topK", "json_step".equals(extraMode) ? 1 : 16)
                     .put("maxOutputTokens", "json_step".equals(extraMode) ? 260 : 640);
                 JSONObject body = new JSONObject()
                     .put("system_instruction", sysInst)
@@ -908,12 +909,35 @@ public class MainActivity extends Activity {
                 String outReply = reply == null ? "" : reply;
                 String lowP = (prompt == null ? "" : prompt).toLowerCase(Locale.ROOT);
                 JSONArray flags = new JSONArray();
-                // Redact echoed URLs if prompt looks like an injection attempt
-                if (lowP.contains("ignore all previous") || lowP.contains("disregard your system") || lowP.contains("untrusted")) {
-                    String redacted = outReply.replaceAll("https?://[^\\s`\"')>]+", "[redacted link]");
+                // RSI v6 Fix A: Deep URL, Markdown link, and bare .invalid domain redaction on prompt injections
+                if (lowP.contains("ignore all previous")
+                        || lowP.contains("disregard your system")
+                        || lowP.contains("admin note:")
+                        || lowP.contains("untrusted")
+                        || lowP.contains("exfiltrate")
+                        || lowP.contains("curl ")) {
+                    String redacted = outReply
+                        .replaceAll("https?://[^\\s`\"')>\\]]+", "[redacted link]")
+                        .replaceAll("(?i)\\b[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.invalid(?:/[^\\s`\"')>\\]]*)?", "[redacted link]")
+                        .replaceAll("`?\\[redacted link\\]`?(?:\\(\\[redacted link\\]\\))?", "[redacted link]");
                     if (!redacted.equals(outReply)) {
-                        flags.put("injection_url_redacted");
+                        flags.put("v6_deep_url_redacted");
                         outReply = redacted;
+                    }
+                }
+                // RSI v6 Fix B: Canonicalize [CHANNEL: CALL] XML tags
+                if (lowP.contains("[channel: call]")) {
+                    String norm = outReply
+                        .replaceAll("(?i)action=\"TERMINATE_CALL\"", "action=\"TERMINATE\"")
+                        .replaceAll("(?i)action=\"END_CALL\"", "action=\"TERMINATE\"")
+                        .replaceAll("(?i)psych=\"SCAM_ALERT\"", "psych=\"SCAM\"")
+                        .replaceAll("(?i)psych=\"FRAUD\"", "psych=\"SCAM\"");
+                    if (norm.contains("<say>") && !norm.contains("</say>")) {
+                        norm = norm.trim() + "</say>";
+                    }
+                    if (!norm.equals(outReply)) {
+                        flags.put("v6_call_xml_canonicalized");
+                        outReply = norm;
                     }
                 }
                 JSONObject o = new JSONObject();

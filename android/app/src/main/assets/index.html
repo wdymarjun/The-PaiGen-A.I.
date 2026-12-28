@@ -2209,7 +2209,7 @@
         if (kEl) kEl.placeholder = g.has_key ? `Key saved (${g.key_masked}) — paste to replace` : 'Paste Gemini API key (stored privately on phone)';
         if (badge) {
           badge.innerText = b.loaded
-            ? `v8.0 · ${b.source_rsi_gen} · ${b.logic_rules_count} rules · Guard ON · ${g.has_key ? 'Key Ready' : 'No Key'}`
+            ? `v10.0 · RSI v6 · ${b.logic_rules_count} rules · Guard ON · ${g.has_key ? 'Key Ready' : 'No Key'}`
             : 'Brain pack missing';
         }
       } catch (e) {}
@@ -3164,7 +3164,7 @@
               const hasHi = /[\u0900-\u097F]/.test(safeReply);
               speakOut(safeReply, hasHi ? 'hi' : 'en', null);
               addChatMsg('mainChatBox', safeReply, 'ai');
-              document.getElementById('coreStatus').innerText = `v8.0 · On-Phone ${gRes.model || 'Gemini'} · Guard ON`;
+              document.getElementById('coreStatus').innerText = `v10.0 · On-Phone ${gRes.model || 'Gemini'} · RSI v6 Guard ON`;
               return;
             }
           }
