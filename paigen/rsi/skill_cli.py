@@ -50,6 +50,12 @@ from paigen.rsi.rsi_v5 import (
     run_rsi_v5_hybrid_eval,
     synthesize_balanced_v8_curriculum,
 )
+from paigen.rsi.rsi_v6 import (
+    execute_verified_rsi_v6_turn,
+    harvest_v10_onpolicy_delta,
+    run_stability_eval,
+    tune_rsi_decoding_params,
+)
 
 
 def _collect_latest_misses(rsi_dir: Path):
@@ -134,8 +140,38 @@ def main() -> None:
     ws.add_argument("--passed", type=int, required=True)
     ws.add_argument("--total", type=int, required=True)
 
+    v6s = sub.add_parser("v6-stability", help="Run k-pass stability + 12-task red-team RSI v6 gate")
+    v6s.add_argument("--model", default="paigen-ai:latest")
+    v6s.add_argument("--k", type=int, default=3)
+
+    v6t = sub.add_parser("v6-tune", help="Auto-tune decoding params against RSI v6 stability + red-team")
+    v6t.add_argument("--model", default="paigen-ai:latest")
+    v6t.add_argument("--k", type=int, default=2)
+
+    v6g = sub.add_parser("v6-guard-turn", help="Run RSI v6 deep URL/XML/hallucination hybrid guard")
+    v6g.add_argument("--prompt", required=True)
+    v6g.add_argument("--reply", required=True)
+    v6g.add_argument("--expect-json", action="store_true")
+
     a = p.parse_args()
     rsi_dir = ROOT / "output" / "rsi"
+
+    if a.cmd == "v6-stability":
+        rep = run_stability_eval(a.model, k=a.k, out_dir=rsi_dir)
+        (rsi_dir / f"{a.model.replace(':', '_')}_v6_stability.json").write_text(
+            json.dumps(rep, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        print(json.dumps({k: v for k, v in rep.items() if k != "sample_failures"}, indent=2, ensure_ascii=False))
+        return
+
+    if a.cmd == "v6-tune":
+        rep = tune_rsi_decoding_params(a.model, k_per_cfg=a.k, out_dir=rsi_dir)
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
+        return
+
+    if a.cmd == "v6-guard-turn":
+        print(json.dumps(execute_verified_rsi_v6_turn(a.prompt, a.reply, expect_json=a.expect_json), indent=2, ensure_ascii=False))
+        return
 
     if a.cmd == "v5-build-data":
         print(json.dumps(synthesize_balanced_v8_curriculum(), indent=2, ensure_ascii=False))
