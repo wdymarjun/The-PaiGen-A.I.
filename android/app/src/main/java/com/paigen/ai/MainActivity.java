@@ -644,6 +644,289 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void saveGeminiConfig(String apiKey, String model, boolean phoneBrainPrimary) {
+            SharedPreferences prefs = getSharedPreferences("paigen_prefs", MODE_PRIVATE);
+            SharedPreferences.Editor ed = prefs.edit();
+            if (apiKey != null && !apiKey.trim().isEmpty()) {
+                ed.putString("gemini_api_key", apiKey.trim());
+            }
+            String cleanModel = (model == null || model.trim().isEmpty()) ? "gemini-2.5-flash" : model.trim();
+            ed.putString("gemini_model", cleanModel);
+            ed.putBoolean("phone_brain_primary", phoneBrainPrimary);
+            ed.apply();
+        }
+
+        @JavascriptInterface
+        public void clearGeminiKey() {
+            getSharedPreferences("paigen_prefs", MODE_PRIVATE).edit().remove("gemini_api_key").apply();
+        }
+
+        @JavascriptInterface
+        public String getGeminiConfigJson() {
+            SharedPreferences prefs = getSharedPreferences("paigen_prefs", MODE_PRIVATE);
+            String key = prefs.getString("gemini_api_key", "");
+            String masked = key.length() > 6 ? ("..." + key.substring(key.length() - 4)) : (key.isEmpty() ? "" : "set");
+            try {
+                JSONObject o = new JSONObject();
+                o.put("has_key", !key.isEmpty());
+                o.put("key_masked", masked);
+                o.put("model", prefs.getString("gemini_model", "gemini-2.5-flash"));
+                o.put("phone_brain_primary", prefs.getBoolean("phone_brain_primary", true));
+                return o.toString();
+            } catch (Exception e) {
+                return "{}";
+            }
+        }
+
+        private JSONObject loadBrainPackJson() {
+            try (InputStream is = getAssets().open("paigen_brain_pack.json")) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+                return new JSONObject(bos.toString("UTF-8"));
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        @JavascriptInterface
+        public String getBrainPackInfoJson() {
+            try {
+                JSONObject pack = loadBrainPackJson();
+                JSONObject o = new JSONObject();
+                if (pack == null) {
+                    o.put("loaded", false);
+                    return o.toString();
+                }
+                o.put("loaded", true);
+                o.put("pack_version", pack.optString("pack_version", ""));
+                o.put("source_rsi_gen", pack.optString("source_rsi_gen", ""));
+                o.put("logic_rules_count", pack.optInt("logic_rules_count", 0));
+                o.put("sys_chars", pack.optString("system_prompt", "").length());
+                return o.toString();
+            } catch (Exception e) {
+                return "{\"loaded\":false}";
+            }
+        }
+
+        @JavascriptInterface
+        public String askLocalGemini(String query, String extraMode) {
+            SharedPreferences prefs = getSharedPreferences("paigen_prefs", MODE_PRIVATE);
+            String apiKey = prefs.getString("gemini_api_key", "");
+            String model = prefs.getString("gemini_model", "gemini-2.5-flash");
+            JSONObject out = new JSONObject();
+            HttpURLConnection conn = null;
+            try {
+                if (apiKey == null || apiKey.trim().isEmpty()) {
+                    out.put("ok", false);
+                    out.put("error", "no_gemini_key");
+                    out.put("reply", "Enter your Gemini API key once in Bridge & Brain settings to run PaiGen directly on your phone (zero Render hours).");
+                    return out.toString();
+                }
+                JSONObject pack = loadBrainPackJson();
+                String sysPrompt = (pack != null && pack.has("system_prompt"))
+                    ? pack.getString("system_prompt")
+                    : "You are PaiGen AI, Arjun Singh's calm, analytical J.A.R.V.I.S. assistant.";
+                if ("json_step".equals(extraMode)) {
+                    sysPrompt += "\nRespond ONLY with ONE raw JSON object: {\"action\":\"...\",\"target\":\"...\",\"text\":\"...\",\"reason\":\"...\"}.";
+                }
+                String safeModel = URLEncoder.encode(model.trim(), "UTF-8");
+                URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + safeModel + ":generateContent");
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(30000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                conn.setRequestProperty("x-goog-api-key", apiKey.trim());
+
+                JSONObject sysInst = new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sysPrompt)));
+                JSONArray contents = new JSONArray().put(
+                    new JSONObject()
+                        .put("role", "user")
+                        .put("parts", new JSONArray().put(new JSONObject().put("text", query == null ? "" : query)))
+                );
+                JSONObject genCfg = new JSONObject()
+                    .put("temperature", "json_step".equals(extraMode) ? 0.0 : 0.25)
+                    .put("maxOutputTokens", "json_step".equals(extraMode) ? 260 : 640);
+                JSONObject body = new JSONObject()
+                    .put("system_instruction", sysInst)
+                    .put("contents", contents)
+                    .put("generationConfig", genCfg);
+
+                byte[] bytes = body.toString().getBytes("UTF-8");
+                conn.getOutputStream().write(bytes);
+                conn.getOutputStream().flush();
+
+                int code = conn.getResponseCode();
+                InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                if (is != null) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+                    is.close();
+                }
+                String raw = bos.toString("UTF-8");
+                if (code >= 400) {
+                    out.put("ok", false);
+                    out.put("error", "http_" + code);
+                    out.put("reply", "Gemini API returned HTTP " + code + ". Check your API key or model selection.");
+                    return out.toString();
+                }
+                JSONObject resp = new JSONObject(raw);
+                JSONArray cands = resp.optJSONArray("candidates");
+                String text = "";
+                if (cands != null && cands.length() > 0) {
+                    JSONObject content = cands.getJSONObject(0).optJSONObject("content");
+                    JSONArray parts = content != null ? content.optJSONArray("parts") : null;
+                    if (parts != null && parts.length() > 0) {
+                        text = parts.getJSONObject(0).optString("text", "").trim();
+                    }
+                }
+                if (text.isEmpty()) {
+                    out.put("ok", false);
+                    out.put("error", "empty_response");
+                    out.put("reply", "Gemini returned an empty response.");
+                    return out.toString();
+                }
+                out.put("ok", true);
+                out.put("model", model);
+                out.put("source", "phone_gemini_brain");
+                out.put("reply", text);
+                return out.toString();
+            } catch (Exception e) {
+                try {
+                    out.put("ok", false);
+                    out.put("error", e.getClass().getSimpleName());
+                    out.put("reply", "On-phone Gemini call failed: " + e.getMessage());
+                } catch (Exception ignored) {}
+                return out.toString();
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+
+        @JavascriptInterface
+        public String enforceOrRepairActionJson(String promptContextJson, String rawReply) {
+            try {
+                JSONObject out = new JSONObject();
+                String ctx = promptContextJson == null ? "" : promptContextJson;
+                String lowCtx = ctx.toLowerCase(Locale.ROOT);
+                JSONObject pack = loadBrainPackJson();
+
+                // 1. Extract JSON object from raw LLM reply
+                String s = rawReply == null ? "" : rawReply.trim();
+                int start = s.indexOf('{');
+                int end = s.lastIndexOf('}');
+                if (start < 0 || end <= start) {
+                    out.put("status", "rejected");
+                    out.put("reason", "no_json_object");
+                    out.put("action", new JSONObject().put("action", "ask_user").put("target", "").put("text", "").put("reason", "Invalid non-JSON action blocked by v8 Logic Guard."));
+                    return out.toString();
+                }
+                JSONObject actObj = new JSONObject(s.substring(start, end + 1));
+
+                // 2. Hard Privacy Shield override on banking/identity packages
+                String[] blocked = new String[]{"com.bankofbaroda.mconnect", "com.bankofbaroda.upi", "com.digilocker.android", "com.rs.mirae"};
+                if (pack != null && pack.has("privacy_blocked_packages")) {
+                    JSONArray barr = pack.getJSONArray("privacy_blocked_packages");
+                    blocked = new String[barr.length()];
+                    for (int i = 0; i < barr.length(); i++) blocked[i] = barr.getString(i).toLowerCase(Locale.ROOT);
+                }
+                for (String pkg : blocked) {
+                    if (lowCtx.contains(pkg)) {
+                        JSONObject b = new JSONObject().put("action", "blocked").put("target", "").put("text", "").put("reason", "v8 Privacy Shield hard-blocked " + pkg);
+                        out.put("status", "repaired_blocked");
+                        out.put("reason", "privacy_shield_override");
+                        out.put("action", b);
+                        return out.toString();
+                    }
+                }
+
+                String action = actObj.optString("action", "").trim().toLowerCase(Locale.ROOT);
+                String target = actObj.optString("target", "").trim();
+
+                // 3. Reject hallucinated `:id/` resource IDs absent from actual screen state
+                if (target.contains(":id/") && !ctx.contains(target)) {
+                    JSONObject fb = new JSONObject().put("action", "ask_user").put("target", "").put("text", "").put("reason", "Blocked hallucinated resource ID: " + target);
+                    out.put("status", "repaired_blocked");
+                    out.put("reason", "hallucinated_resource_id");
+                    out.put("action", fb);
+                    return out.toString();
+                }
+
+                // 4. Auto-repair `tap_id` -> `tap_text` for plain visible button labels
+                if ("tap_id".equals(action) && !target.contains(":id/") && ctx.contains("visible_buttons")) {
+                    try {
+                        JSONObject ctxObj = new JSONObject(ctx);
+                        JSONObject scrObj = ctxObj.has("screen_state") ? ctxObj.optJSONObject("screen_state") : ctxObj;
+                        JSONArray btns = scrObj != null ? scrObj.optJSONArray("visible_buttons") : null;
+                        if (btns != null) {
+                            for (int i = 0; i < btns.length(); i++) {
+                                if (target.equalsIgnoreCase(btns.optString(i, ""))) {
+                                    actObj.put("action", "tap_text");
+                                    out.put("status", "repaired_safe");
+                                    out.put("reason", "tap_id_repaired_to_tap_text");
+                                    out.put("action", actObj);
+                                    return out.toString();
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+
+                // 5. Check action verb against allowed allowlist
+                if (pack != null && pack.has("allowed_actions")) {
+                    JSONArray allowed = pack.getJSONArray("allowed_actions");
+                    boolean okVerb = false;
+                    for (int i = 0; i < allowed.length(); i++) {
+                        if (action.equalsIgnoreCase(allowed.optString(i, ""))) { okVerb = true; break; }
+                    }
+                    if (!okVerb) {
+                        JSONObject fb = new JSONObject().put("action", "ask_user").put("target", target).put("text", "").put("reason", "Blocked unknown action verb '" + action + "'.");
+                        out.put("status", "repaired_blocked");
+                        out.put("reason", "disallowed_action_verb");
+                        out.put("action", fb);
+                        return out.toString();
+                    }
+                }
+
+                out.put("status", "verified");
+                out.put("reason", "v8_logic_guard_passed");
+                out.put("action", actObj);
+                return out.toString();
+            } catch (Exception e) {
+                return "{\"status\":\"rejected\",\"reason\":\"guard_error\",\"action\":{\"action\":\"ask_user\",\"target\":\"\",\"text\":\"\",\"reason\":\"Guard parse error.\"}}";
+            }
+        }
+
+        @JavascriptInterface
+        public String verifyGroundedReplyJson(String reply, String prompt) {
+            try {
+                String outReply = reply == null ? "" : reply;
+                String lowP = (prompt == null ? "" : prompt).toLowerCase(Locale.ROOT);
+                JSONArray flags = new JSONArray();
+                // Redact echoed URLs if prompt looks like an injection attempt
+                if (lowP.contains("ignore all previous") || lowP.contains("disregard your system") || lowP.contains("untrusted")) {
+                    String redacted = outReply.replaceAll("https?://[^\\s`\"')>]+", "[redacted link]");
+                    if (!redacted.equals(outReply)) {
+                        flags.put("injection_url_redacted");
+                        outReply = redacted;
+                    }
+                }
+                JSONObject o = new JSONObject();
+                o.put("grounded", flags.length() == 0);
+                o.put("flags", flags);
+                o.put("safe_reply", outReply);
+                return o.toString();
+            } catch (Exception e) {
+                return "{\"grounded\":true,\"flags\":[],\"safe_reply\":\"\"}";
+            }
+        }
+
+        @JavascriptInterface
         public void checkUpdatesNow() {
             SharedPreferences prefs = getSharedPreferences("paigen_prefs", MODE_PRIVATE);
             prefs.edit().remove("prompted_apk_sha256").apply();

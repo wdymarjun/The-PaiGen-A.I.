@@ -1717,6 +1717,24 @@
           <button class="btn btn-emerald" onclick="haptic();saveSettings()">Save and connect</button>
           <div style="border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
             <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="subtle-note" id="phoneBrainBadge">On-Phone Brain: loading...</span>
+              <span class="subtle-note" style="color:var(--emerald,#4ee0a0);">Zero Render</span>
+            </div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-2);">
+              <input type="checkbox" id="cfgGeminiPrimary" checked>Use phone Gemini brain for chat/voice (Render only for PC)
+            </label>
+            <input id="cfgGeminiKey" type="password" class="txt-input" placeholder="Paste Gemini API key (stored privately on phone)">
+            <select id="cfgGeminiModel" class="txt-input">
+              <option value="gemini-2.5-flash">gemini-2.5-flash (Fastest)</option>
+              <option value="gemini-2.5-pro">gemini-2.5-pro (Deep Reasoning)</option>
+            </select>
+            <div class="grid-2">
+              <button class="btn btn-cyan btn-sm" onclick="haptic();saveGeminiBrainConfig()">Save Brain Key</button>
+              <button class="btn btn-ghost btn-sm" onclick="haptic();clearGeminiBrainKey()">Clear Key</button>
+            </div>
+          </div>
+          <div style="border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
               <span class="subtle-note" id="cloudBrainMeta">Server state</span>
               <button class="btn btn-ghost btn-sm" onclick="haptic();loadCloudLogs()">Logs</button>
             </div>
@@ -2173,7 +2191,45 @@
       document.getElementById('cfgPrefLang').value = PREF_LANG;
       document.getElementById('cfgBusyTimeout').value = String(BUSY_TIMEOUT);
       document.getElementById('cfgForwardNum').value = FORWARD_NUM;
+      loadGeminiBrainUi();
       renderBusyUi();
+    }
+
+    function loadGeminiBrainUi() {
+      const badge = document.getElementById('phoneBrainBadge');
+      if (!hasNative || !PaiGenNative.getGeminiConfigJson) return;
+      try {
+        const g = JSON.parse(PaiGenNative.getGeminiConfigJson());
+        const b = PaiGenNative.getBrainPackInfoJson ? JSON.parse(PaiGenNative.getBrainPackInfoJson()) : { loaded: false };
+        const pEl = document.getElementById('cfgGeminiPrimary');
+        const mEl = document.getElementById('cfgGeminiModel');
+        const kEl = document.getElementById('cfgGeminiKey');
+        if (pEl) pEl.checked = g.phone_brain_primary !== false;
+        if (mEl && g.model) mEl.value = g.model;
+        if (kEl) kEl.placeholder = g.has_key ? `Key saved (${g.key_masked}) — paste to replace` : 'Paste Gemini API key (stored privately on phone)';
+        if (badge) {
+          badge.innerText = b.loaded
+            ? `v8.0 · ${b.source_rsi_gen} · ${b.logic_rules_count} rules · Guard ON · ${g.has_key ? 'Key Ready' : 'No Key'}`
+            : 'Brain pack missing';
+        }
+      } catch (e) {}
+    }
+
+    function saveGeminiBrainConfig() {
+      if (!hasNative || !PaiGenNative.saveGeminiConfig) { alert('Native phone bridge unavailable.'); return; }
+      const k = (document.getElementById('cfgGeminiKey').value || '').trim();
+      const m = document.getElementById('cfgGeminiModel').value || 'gemini-2.5-flash';
+      const primary = document.getElementById('cfgGeminiPrimary').checked;
+      PaiGenNative.saveGeminiConfig(k, m, primary);
+      document.getElementById('cfgGeminiKey').value = '';
+      loadGeminiBrainUi();
+      addChatMsg('mainChatBox', k ? 'On-phone Gemini brain key saved privately (zero Render hours for chat/voice).' : 'On-phone brain settings updated.', 'sys');
+    }
+
+    function clearGeminiBrainKey() {
+      if (hasNative && PaiGenNative.clearGeminiKey) PaiGenNative.clearGeminiKey();
+      loadGeminiBrainUi();
+      addChatMsg('mainChatBox', 'Gemini API key cleared from phone storage.', 'sys');
     }
 
     function renderBusyUi() {
@@ -2928,12 +2984,26 @@
         if (traceEl) traceEl.innerText = `AI Loop ${stepNum}/6: Observing ${scr.package || 'screen'}...`;
         let step;
         try {
-          const resp = await fetch(SERVER_URL + '/api/agent/phone_step', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ goal, screen_state: scr, history })
-          });
-          const data = await resp.json();
-          step = data.step || { action: 'done', reason: 'Finished.' };
+          let localGeminiUsed = false;
+          if (hasNative && PaiGenNative.getGeminiConfigJson && PaiGenNative.askLocalGemini) {
+            const gCfg = JSON.parse(PaiGenNative.getGeminiConfigJson());
+            if (gCfg.has_key && gCfg.phone_brain_primary !== false) {
+              const gRes = JSON.parse(PaiGenNative.askLocalGemini(JSON.stringify({ goal, screen_state: scr, history }), 'json_step'));
+              if (gRes.ok && gRes.reply) {
+                const m = String(gRes.reply).match(/\{[\s\S]*\}/);
+                step = m ? JSON.parse(m[0]) : { action: 'done', reason: gRes.reply };
+                localGeminiUsed = true;
+              }
+            }
+          }
+          if (!localGeminiUsed) {
+            const resp = await fetch(SERVER_URL + '/api/agent/phone_step', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ goal, screen_state: scr, history })
+            });
+            const data = await resp.json();
+            step = data.step || { action: 'done', reason: 'Finished.' };
+          }
         } catch (e) {
           if (PaiGenNative.phoneOperatorRunLiveCommand) {
             try {
@@ -2946,6 +3016,17 @@
           }
           addChatMsg('mainChatBox', 'Local AI planner unreachable; try offline commands like `hover and tap Search` or `analyze screen`.', 'sys');
           return;
+        }
+        if (hasNative && PaiGenNative.enforceOrRepairActionJson) {
+          try {
+            const gCheck = JSON.parse(PaiGenNative.enforceOrRepairActionJson(JSON.stringify({ goal, screen_state: scr }), JSON.stringify(step)));
+            if (gCheck && gCheck.action) {
+              if (gCheck.status !== 'verified' && traceEl) {
+                traceEl.innerText = `[v8 Guard ${gCheck.status}] ${gCheck.reason}`;
+              }
+              step = gCheck.action;
+            }
+          } catch (_ge) {}
         }
         if (step.action === 'blocked') {
           addChatMsg('mainChatBox', '[MuseSentinel Blocked] ' + (step.reason || 'High-risk action refused.'), 'sys');
@@ -3065,7 +3146,32 @@
         speakOut(phoneRes.reply, 'en', null);
       }
 
-      // 2. Forward to Connected PC / Render Server
+      // 2. Phone-Native Gemini Brain (uses bundled gen3 brain pack — ZERO Render hours for chat/voice!)
+      if (hasNative && !wantPcOnly && !wantBoth && selectedTarget !== 'render' && PaiGenNative.getGeminiConfigJson && PaiGenNative.askLocalGemini) {
+        try {
+          const gCfg = JSON.parse(PaiGenNative.getGeminiConfigJson());
+          if (gCfg.has_key && gCfg.phone_brain_primary !== false) {
+            document.getElementById('coreStatus').innerText = 'Thinking on-phone (Gemini · Zero Render)...';
+            const gRes = JSON.parse(PaiGenNative.askLocalGemini(query, 'chat'));
+            if (gRes.ok && gRes.reply) {
+              let safeReply = gRes.reply;
+              if (PaiGenNative.verifyGroundedReplyJson) {
+                try {
+                  const vr = JSON.parse(PaiGenNative.verifyGroundedReplyJson(safeReply, query));
+                  if (vr && vr.safe_reply) safeReply = vr.safe_reply;
+                } catch (_ve) {}
+              }
+              const hasHi = /[\u0900-\u097F]/.test(safeReply);
+              speakOut(safeReply, hasHi ? 'hi' : 'en', null);
+              addChatMsg('mainChatBox', safeReply, 'ai');
+              document.getElementById('coreStatus').innerText = `v8.0 · On-Phone ${gRes.model || 'Gemini'} · Guard ON`;
+              return;
+            }
+          }
+        } catch (_gErr) {}
+      }
+
+      // 3. Forward ONLY PC control / fallback to Connected PC / Render Server
       document.getElementById('coreStatus').innerText = 'Routing to ' + (wantPcOnly || wantBoth ? 'connected PC...' : 'Render + PC...');
       const apiTarget = wantPcOnly || wantBoth ? 'pc' : (selectedTarget === 'render' ? 'render' : 'auto');
       try {
