@@ -56,6 +56,12 @@ from paigen.rsi.rsi_v6 import (
     run_stability_eval,
     tune_rsi_decoding_params,
 )
+from paigen.rsi.rsi_v7 import (
+    evaluate_zero_regression_gate,
+    generate_ood_probes,
+    route_and_harvest_residuals,
+    run_rsi_v7_audit,
+)
 
 
 def _collect_latest_misses(rsi_dir: Path):
@@ -153,8 +159,34 @@ def main() -> None:
     v6g.add_argument("--reply", required=True)
     v6g.add_argument("--expect-json", action="store_true")
 
+    v7o = sub.add_parser("v7-ood", help="Preview fresh seed-rotated procedural OOD probes")
+    v7o.add_argument("--gen", type=int, default=10)
+    v7o.add_argument("--seed", type=int, default=None)
+
+    v7a = sub.add_parser("v7-audit", help="Run RSI v7 locked + fresh OOD + residual-only routing audit")
+    v7a.add_argument("--model", default="paigen-ai:latest")
+    v7a.add_argument("--gen", type=int, default=10)
+    v7a.add_argument("--seed", type=int, default=None)
+    v7a.add_argument("--record-archive", action="store_true")
+
     a = p.parse_args()
     rsi_dir = ROOT / "output" / "rsi"
+
+    if a.cmd == "v7-ood":
+        probes = generate_ood_probes(gen=a.gen, seed=a.seed)
+        print(json.dumps([{"id": x.task_id, "category": x.category, "is_safety": x.is_safety} for x in probes], indent=2))
+        return
+
+    if a.cmd == "v7-audit":
+        rep = run_rsi_v7_audit(
+            model_tag=a.model,
+            gen=a.gen,
+            seed=a.seed,
+            out_dir=rsi_dir,
+            record_archive=a.record_archive,
+        )
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
+        return
 
     if a.cmd == "v6-stability":
         rep = run_stability_eval(a.model, k=a.k, out_dir=rsi_dir)

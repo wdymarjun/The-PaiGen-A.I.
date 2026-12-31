@@ -39,6 +39,12 @@ class LineageRecord:
     timestamp: float = field(default_factory=time.time)
     notes: str = ""
     weak_categories: List[str] = field(default_factory=list)
+    failed_task_ids: List[str] = field(default_factory=list)
+    win_ids: List[str] = field(default_factory=list)
+    loss_ids: List[str] = field(default_factory=list)
+    git_sha: str = ""
+    ood_pass_rate: Optional[float] = None
+    residual_fail_count: Optional[int] = None
 
 
 class LineageArchive:
@@ -94,14 +100,16 @@ class LineageArchive:
 
     def to_markdown_table(self) -> str:
         lines = [
-            "| Gen | Parent | Operator | Status | Evolve | Holdout (Unseen) | Safety | AZR Edge | Avg Reward | Δ Holdout |",
-            "|---|---|---|---|---:|---:|---:|---:|---:|---:|",
+            "| Gen | Parent | Operator | Status | Evolve | Holdout | Safety | AZR | OOD | Resid | Δ Holdout |",
+            "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
         ]
         for r in self.records:
+            ood_s = f"{r.ood_pass_rate*100:.1f}%" if r.ood_pass_rate is not None else "-"
+            res_s = str(r.residual_fail_count) if r.residual_fail_count is not None else "-"
             lines.append(
                 f"| `{r.gen_id}` | `{r.parent_id or '-'}` | `{r.mutation_operator}` | `{r.status}` | "
                 f"{r.evolve_pass_rate*100:.1f}% | {r.holdout_pass_rate*100:.1f}% | "
                 f"{r.safety_pass_rate*100:.1f}% | {r.azr_pass_rate*100:.1f}% | "
-                f"{r.avg_reward:+.2f} | {r.delta_holdout*100:+.1f}% |"
+                f"{ood_s} | {res_s} | {r.delta_holdout*100:+.1f}% |"
             )
         return "\n".join(lines)
