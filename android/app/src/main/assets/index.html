@@ -384,7 +384,7 @@
       width: 100%;
       height: 100%;
       object-fit: cover;
-      opacity: 0.42;
+      opacity: 0.26;
       transform: scale(1.06);
       pointer-events: none;
     }
@@ -415,14 +415,37 @@
       display: inline-block;
     }
 
-    canvas#faceCanvas {
+    .face-stage {
       position: relative;
       z-index: 2;
-      width: 196px;
-      height: 196px;
+      width: 244px;
+      height: 244px;
+      margin: 0 auto 2px;
       touch-action: none;
+    }
+
+    canvas#faceGlCanvas,
+    canvas#faceCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+    }
+
+    canvas#faceGlCanvas {
+      z-index: 1;
+      pointer-events: none;
+    }
+
+    canvas#faceCanvas {
+      z-index: 2;
       cursor: grab;
-      margin: 2px 0;
+    }
+
+    canvas#faceCanvas:active {
+      cursor: grabbing;
     }
 
     .core-status {
@@ -1176,7 +1199,10 @@
             Core</span>
           <span id="coreModeLabel" style="font-variant-numeric:tabular-nums;">v7.1</span>
         </div>
-        <canvas id="faceCanvas" width="220" height="220"></canvas>
+        <div class="face-stage" id="faceStage">
+          <canvas id="faceGlCanvas" width="244" height="244"></canvas>
+          <canvas id="faceCanvas" width="244" height="244"></canvas>
+        </div>
         <div class="core-status" id="coreStatus">Ready · Male J.A.R.V.I.S. voice active</div>
         <div class="core-hint">Drag sphere to orbit · Tap to pulse</div>
         <div class="hero-actions">
@@ -1869,21 +1895,23 @@
       }
     }, 800);
 
-    // ─── 1. Multi-Shell 3D Machined Geodesic Core (Pure Monochrome v7.1) ──────
+    // ─── 1. Hyper-Realistic 3D Machined Core (WebGL 26K Particle VFX + Crisp HUD Overlay) ───
+    const glCanvas = document.getElementById('faceGlCanvas');
     const canvas = document.getElementById('faceCanvas');
     const ctx = canvas.getContext('2d');
-    const _dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const _CS = 220;
-    canvas.width = _CS * _dpr;
-    canvas.height = _CS * _dpr;
+    const _dpr = Math.min(window.devicePixelRatio || 1, 2.25);
+    const _CS = 244;
+    const _HALF = _CS / 2;
+    canvas.width = Math.round(_CS * _dpr);
+    canvas.height = Math.round(_CS * _dpr);
     ctx.scale(_dpr, _dpr);
 
-    let tick = 0, rotY = 0.45, rotX = 0.28, velY = 0.0085, velX = 0.0022;
-    let dragging3d = false, lastPx = 0, lastPy = 0, pulseBoost = 0;
+    let tick = 0, rotY = 0.45, rotX = 0.28, velY = 0.0072, velX = 0.0018;
+    let dragging3d = false, lastPx = 0, lastPy = 0, pulseBoost = 0, shockPhase = 0;
     const _reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const _shockwaves = [];
 
-    // Outer icosahedron (vertices, edges, AND triangular faces for studio-lit shading)
+    // Outer icosahedron (exact core geometry preserved: vertices, edges, triangular faces)
     const _phi = (1 + Math.sqrt(5)) / 2;
     const _rawV = [
       [-1, _phi, 0], [1, _phi, 0], [-1, -_phi, 0], [1, -_phi, 0],
@@ -1907,20 +1935,320 @@
       [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
       [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]
     ];
-    // Inner counter-rotating octahedron crystal
+    // Inner counter-rotating octahedron crystal (exact core geometry preserved)
     const _octV = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
     const _octE = [[0, 2], [0, 3], [0, 4], [0, 5], [1, 2], [1, 3], [1, 4], [1, 5], [2, 4], [4, 3], [3, 5], [5, 2]];
 
-    const _orbParticles = Array.from({ length: 34 }, (_, i) => ({
-      a: (i / 34) * Math.PI * 2,
-      r: 70 + (i % 5) * 5,
-      s: (i % 2 === 0 ? 1 : -1) * (0.0042 + (i % 4) * 0.0014),
-      tilt: (i % 3 - 1) * 0.58
+    // Fallback orb particles (used only if WebGL is unavailable)
+    const _orbParticles = Array.from({ length: 140 }, (_, i) => ({
+      a: (i / 140) * Math.PI * 2 + (i % 7) * 0.13,
+      r: 58 + (i % 13) * 4.2,
+      s: (i % 2 === 0 ? 1 : -1) * (0.0036 + (i % 5) * 0.0011),
+      tilt: ((i % 7) - 3) * 0.34
     }));
 
+    // ── Build GPU WebGL 26,000-Particle Realistic VFX Engine (1 draw call, 60 FPS!) ──
+    let _glState = null;
+    function _initCoreWebGL() {
+      if (!glCanvas) return null;
+      const gl = glCanvas.getContext('webgl', { alpha: true, antialias: true, powerPreference: 'high-performance', premultipliedAlpha: true })
+        || glCanvas.getContext('experimental-webgl', { alpha: true, antialias: true });
+      if (!gl) return null;
+
+      glCanvas.width = Math.round(_CS * _dpr);
+      glCanvas.height = Math.round(_CS * _dpr);
+      gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+
+      // Deterministic fast PRNG for crisp reproducible particle distribution
+      let seed = 13372027;
+      const rnd = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+
+      const pts = []; // stride 7: x, y, z, layer(0..4), group, baseSize, randSeed
+      const pushPt = (x, y, z, layer, group, sz, sd) => {
+        pts.push(x, y, z, layer, group, sz, sd);
+      };
+
+      // Layer 0: Dense outer volumetric micro-dust nebula & bokeh field (16,000 razor-fine particles)
+      const N_NEB = 16000;
+      for (let i = 0; i < N_NEB; i++) {
+        const u = rnd() * 2 - 1;
+        const th = rnd() * Math.PI * 2;
+        const sq = Math.sqrt(Math.max(0, 1 - u * u));
+        // Concentrate density around core rim & equatorial halo like cinematic hologram dust
+        const band = rnd();
+        let rad;
+        if (band < 0.45) rad = 0.58 + rnd() * 0.28;
+        else if (band < 0.82) rad = 0.84 + rnd() * 0.24;
+        else rad = 0.26 + rnd() * 0.78;
+        const yScale = band > 0.38 && band < 0.62 ? 0.32 + rnd() * 0.24 : 1.0;
+        pushPt(sq * Math.cos(th) * rad, u * rad * yScale, sq * Math.sin(th) * rad, 0.0, band, 0.58 + Math.pow(rnd(), 3.6) * 1.9, rnd());
+      }
+
+      // Layer 1: Triple calibrated machined gyroscopic gimbal rings formed from micro-dust (7,200 particles)
+      const RINGS_PER = 2400;
+      for (let g = 0; g < 3; g++) {
+        for (let i = 0; i < RINGS_PER; i++) {
+          const ang = (i / RINGS_PER) * Math.PI * 2 + (rnd() - 0.5) * 0.015;
+          const radJitter = (rnd() - 0.5) * 0.022 + (rnd() < 0.14 ? (rnd() - 0.5) * 0.058 : 0);
+          const zThick = (rnd() - 0.5) * 0.016;
+          // Store angle in x, radial jitter in y, z thickness in z; shader places on exact rotating ring!
+          pushPt(ang, radJitter, zThick, 1.0, g, 0.62 + Math.pow(rnd(), 3.0) * 1.6, rnd());
+        }
+      }
+
+      // Layer 2: Outer geodesic icosahedron edges (4,800) + face surface shimmer (3,600) = 8,400 particles
+      const EDGE_PTS = Math.floor(4800 / _edges.length);
+      for (let e = 0; e < _edges.length; e++) {
+        const a = _verts[_edges[e][0]], b = _verts[_edges[e][1]];
+        for (let k = 0; k < EDGE_PTS; k++) {
+          const t = (k + rnd() * 0.8) / EDGE_PTS;
+          const jx = (rnd() - 0.5) * 0.013, jy = (rnd() - 0.5) * 0.013, jz = (rnd() - 0.5) * 0.013;
+          pushPt(
+            a[0] + (b[0] - a[0]) * t + jx,
+            a[1] + (b[1] - a[1]) * t + jy,
+            a[2] + (b[2] - a[2]) * t + jz,
+            2.0, 0.0, 0.68 + Math.pow(rnd(), 2.8) * 1.45, rnd()
+          );
+        }
+      }
+      const FACE_PTS = Math.floor(3600 / _faces.length);
+      for (let f = 0; f < _faces.length; f++) {
+        const a = _verts[_faces[f][0]], b = _verts[_faces[f][1]], c = _verts[_faces[f][2]];
+        for (let k = 0; k < FACE_PTS; k++) {
+          let r1 = rnd(), r2 = rnd();
+          if (r1 + r2 > 1) { r1 = 1 - r1; r2 = 1 - r2; }
+          const r0 = 1 - r1 - r2;
+          pushPt(
+            a[0] * r0 + b[0] * r1 + c[0] * r2,
+            a[1] * r0 + b[1] * r1 + c[1] * r2,
+            a[2] * r0 + b[2] * r1 + c[2] * r2,
+            2.0, 1.0, 0.58 + Math.pow(rnd(), 3.2) * 1.35, rnd()
+          );
+        }
+      }
+
+      // Layer 3: Inner counter-rotating octahedron crystal (3,000 particles)
+      const OCT_E_PTS = Math.floor(2100 / _octE.length);
+      for (let e = 0; e < _octE.length; e++) {
+        const a = _octV[_octE[e][0]], b = _octV[_octE[e][1]];
+        for (let k = 0; k < OCT_E_PTS; k++) {
+          const t = (k + rnd() * 0.8) / OCT_E_PTS;
+          const j = 0.011;
+          pushPt(
+            a[0] + (b[0] - a[0]) * t + (rnd() - 0.5) * j,
+            a[1] + (b[1] - a[1]) * t + (rnd() - 0.5) * j,
+            a[2] + (b[2] - a[2]) * t + (rnd() - 0.5) * j,
+            3.0, 0.0, 0.62 + Math.pow(rnd(), 2.8) * 1.4, rnd()
+          );
+        }
+      }
+      for (let i = 0; i < 900; i++) {
+        const u = rnd() * 2 - 1, th = rnd() * Math.PI * 2;
+        const sq = Math.sqrt(Math.max(0, 1 - u * u));
+        const r = 0.34 + rnd() * 0.25;
+        pushPt(sq * Math.cos(th) * r, u * r, sq * Math.sin(th) * r, 3.0, 1.0, 0.58 + rnd() * 1.1, rnd());
+      }
+
+      // Layer 4: Dense incandescent central photonic plasma core (3,000 particles)
+      for (let i = 0; i < 3000; i++) {
+        const u = rnd() * 2 - 1, th = rnd() * Math.PI * 2;
+        const sq = Math.sqrt(Math.max(0, 1 - u * u));
+        const r = Math.pow(rnd(), 1.9) * 0.25;
+        pushPt(sq * Math.cos(th) * r, u * r, sq * Math.sin(th) * r, 4.0, 0.0, 0.65 + Math.pow(rnd(), 2.4) * 2.0, rnd());
+      }
+
+      const vSrc = `
+        precision mediump float;
+        attribute vec3 aPos;
+        attribute vec4 aMeta; // x=layer, y=group, z=baseSize, w=seed
+        uniform float uTime;
+        uniform float uRotX;
+        uniform float uRotY;
+        uniform float uEnergy;
+        uniform float uPulse;
+        uniform float uShock;
+        uniform float uKilled;
+        uniform float uDpr;
+        uniform vec3 uRingTiltX;
+        uniform vec3 uRingTiltY;
+        uniform vec3 uRingRad;
+        varying float vAlpha;
+        varying float vSoft;
+        varying float vHeat;
+
+        vec3 rotXY(vec3 p, float rx, float ry) {
+          float cy = cos(ry), sy = sin(ry);
+          vec3 p1 = vec3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy);
+          float cx = cos(rx), sx = sin(rx);
+          return vec3(p1.x, p1.y * cx - p1.z * sx, p1.y * sx + p1.z * cx);
+        }
+
+        void main() {
+          float layer = aMeta.x;
+          float group = aMeta.y;
+          float sz = aMeta.z;
+          float sd = aMeta.w;
+          float t = uTime;
+          vec3 p = aPos;
+          float alpha = 0.5;
+          float heat = 0.0;
+          float rCore = 0.43 + uEnergy * 0.085 + uPulse * 0.06;
+
+          if (layer < 0.5) {
+            // Outer volumetric micro-dust cloud with curl-like harmonic swirl
+            float swirl = t * (0.14 + sd * 0.10) * (sd > 0.5 ? 1.0 : -1.0);
+            float breath = 1.0 + sin(t * 1.4 + sd * 12.0) * (0.025 + uEnergy * 0.045);
+            p = rotXY(p, uRotX * 0.28 + sin(t * 0.35 + sd * 6.28) * 0.12, uRotY * 0.42 + swirl);
+            // Harmonic voice wave & tap shockwave displacement
+            float wave = sin(length(p) * 9.0 - t * 5.2 + sd * 6.28) * uEnergy * 0.045;
+            p *= (breath + wave + uShock * 0.16 * exp(-abs(length(p) - uShock * 1.1) * 5.0));
+            float tw = 0.55 + 0.45 * sin(t * (2.5 + sd * 5.5) + sd * 40.0);
+            alpha = (0.16 + 0.36 * tw) * (0.65 + uEnergy * 0.55);
+            heat = tw * 0.35;
+          } else if (layer < 1.5) {
+            // Triple calibrated gyroscopic gimbal rings formed from micro-particles
+            int idx = int(group + 0.5);
+            float rTiltX = (idx == 0) ? uRingTiltX.x : ((idx == 1) ? uRingTiltX.y : uRingTiltX.z);
+            float rTiltY = (idx == 0) ? uRingTiltY.x : ((idx == 1) ? uRingTiltY.y : uRingTiltY.z);
+            float rRad   = (idx == 0) ? uRingRad.x   : ((idx == 1) ? uRingRad.y   : uRingRad.z);
+            float ang = aPos.x + t * (idx == 1 ? -0.22 : 0.18);
+            float rad = rRad + aPos.y + uShock * 0.04;
+            vec3 lp = vec3(cos(ang) * rad, sin(ang) * rad, aPos.z);
+            p = rotXY(lp, rTiltX, rTiltY);
+            // Two blazing orbital comet signals per ring
+            float comet1 = pow(max(0.0, cos(ang - t * (idx == 1 ? -1.9 : 1.5) - float(idx) * 2.1)), 18.0);
+            float comet2 = pow(max(0.0, cos(ang - t * (idx == 1 ? -1.9 : 1.5) + 3.14 - float(idx) * 1.4)), 22.0);
+            float comet = min(1.0, comet1 + comet2);
+            alpha = (0.18 + 0.17 * sin(sd * 28.0 + t * 2.2) + comet * 0.42) * (0.72 + uEnergy * 0.42);
+            heat = comet * 0.85;
+            sz += comet * 1.35;
+          } else if (layer < 2.5) {
+            // Outer geodesic icosahedron edges + studio-lit crystalline face shimmer
+            p = rotXY(p * rCore, uRotX, uRotY);
+            vec3 nrm = normalize(p + vec3(0.0001));
+            vec3 lDir = normalize(vec3(-0.42, -0.58, 0.70));
+            float ndl = max(0.0, dot(nrm, lDir));
+            float fres = pow(1.0 - max(0.0, nrm.z), 2.1);
+            float shimmer = 0.55 + 0.45 * sin(t * 3.8 + sd * 36.0);
+            if (group < 0.5) {
+              alpha = (0.34 + fres * 0.46 + ndl * 0.25) * (0.78 + uEnergy * 0.48);
+              heat = ndl * 0.45 + fres * 0.35;
+            } else {
+              alpha = (0.06 + ndl * 0.24 + fres * 0.30) * shimmer * (0.75 + uEnergy * 0.55);
+              heat = ndl * 0.55;
+            }
+          } else if (layer < 3.5) {
+            // Inner counter-rotating octahedron crystal
+            float rOct = rCore * 0.56;
+            p = rotXY(p * rOct, -uRotX * 1.45, -uRotY * 1.65);
+            float tw = 0.62 + 0.38 * sin(t * 4.2 + sd * 30.0);
+            alpha = (group < 0.5 ? 0.52 : 0.22) * tw * (0.8 + uEnergy * 0.6);
+            heat = 0.55;
+          } else {
+            // Incandescent central photonic plasma core
+            float swirl = t * (0.85 + sd * 0.9);
+            p = rotXY(p * (0.62 + uEnergy * 0.26 + uPulse * 0.22 + sin(t * 2.2) * 0.04), swirl * 0.5, swirl);
+            float coreDist = length(p);
+            alpha = (0.38 + (1.0 - min(1.0, coreDist / 0.28)) * 0.62) * (0.78 + uEnergy * 0.42);
+            heat = 0.95;
+          }
+
+          float persp = 2.65 / (2.65 - p.z);
+          vec2 ndc = vec2(p.x * persp * 0.84, -p.y * persp * 0.84);
+          gl_Position = vec4(ndc, -p.z * 0.4, 1.0);
+
+          // Soft circular edge vignette so particles NEVER clip the square canvas boundary
+          float edgeFade = 1.0 - smoothstep(0.76, 1.00, length(ndc));
+          // Optical Depth-of-Field bokeh sizing (razor-fine star micro-particles)
+          float focalDist = abs(p.z - 0.18);
+          float dof = clamp(focalDist * 0.60, 0.0, 1.0);
+          gl_PointSize = clamp(sz * persp * uDpr * (1.0 + dof * 0.55), 0.9, 6.2 * uDpr);
+          vSoft = 0.24 + dof * 0.52;
+          vHeat = heat;
+          vAlpha = alpha * edgeFade * mix(1.0, 0.24, uKilled) * clamp(0.45 + p.z * 0.52, 0.18, 1.15);
+        }
+      `;
+
+      const fSrc = `
+        precision mediump float;
+        varying float vAlpha;
+        varying float vSoft;
+        varying float vHeat;
+        void main() {
+          vec2 c = gl_PointCoord - vec2(0.5);
+          float d = length(c) * 2.0;
+          if (d > 1.0) discard;
+          // Pinpoint specular center + smooth volumetric falloff
+          float core = exp(-d * d * mix(5.2, 2.3, vSoft));
+          float halo = pow(max(0.0, 1.0 - d), 1.8) * 0.32;
+          float intensity = (core + halo) * vAlpha;
+          // Pure realistic platinum-obsidian monochrome tint (subtle cool silver shadow -> crisp white core)
+          vec3 col = mix(vec3(0.76, 0.80, 0.86), vec3(1.0, 1.0, 1.0), clamp(vHeat + core * 0.55, 0.0, 1.0));
+          gl_FragColor = vec4(col * intensity, intensity);
+        }
+      `;
+
+      const _compile = (type, src) => {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) return null;
+        return sh;
+      };
+      const vs = _compile(gl.VERTEX_SHADER, vSrc);
+      const fs = _compile(gl.FRAGMENT_SHADER, fSrc);
+      if (!vs || !fs) return null;
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
+
+      gl.useProgram(prog);
+      const bufData = new Float32Array(pts);
+      const vbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, bufData, gl.STATIC_DRAW);
+
+      const STRIDE = 7 * 4;
+      const locPos = gl.getAttribLocation(prog, 'aPos');
+      const locMeta = gl.getAttribLocation(prog, 'aMeta');
+      gl.enableVertexAttribArray(locPos);
+      gl.vertexAttribPointer(locPos, 3, gl.FLOAT, false, STRIDE, 0);
+      gl.enableVertexAttribArray(locMeta);
+      gl.vertexAttribPointer(locMeta, 4, gl.FLOAT, false, STRIDE, 3 * 4);
+
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.disable(gl.DEPTH_TEST);
+
+      return {
+        gl,
+        count: pts.length / 7,
+        u: {
+          time: gl.getUniformLocation(prog, 'uTime'),
+          rotX: gl.getUniformLocation(prog, 'uRotX'),
+          rotY: gl.getUniformLocation(prog, 'uRotY'),
+          energy: gl.getUniformLocation(prog, 'uEnergy'),
+          pulse: gl.getUniformLocation(prog, 'uPulse'),
+          shock: gl.getUniformLocation(prog, 'uShock'),
+          killed: gl.getUniformLocation(prog, 'uKilled'),
+          dpr: gl.getUniformLocation(prog, 'uDpr'),
+          rTiltX: gl.getUniformLocation(prog, 'uRingTiltX'),
+          rTiltY: gl.getUniformLocation(prog, 'uRingTiltY'),
+          rRad: gl.getUniformLocation(prog, 'uRingRad'),
+        }
+      };
+    }
+
+    try { _glState = _initCoreWebGL(); } catch (_glErr) { _glState = null; }
+
     canvas.addEventListener('pointerdown', (e) => {
-      dragging3d = true; lastPx = e.clientX; lastPy = e.clientY; pulseBoost = 0.9;
-      _shockwaves.push({ r: 14, a: 0.85 });
+      dragging3d = true; lastPx = e.clientX; lastPy = e.clientY; pulseBoost = 1.0; shockPhase = 0.01;
+      _shockwaves.push({ r: 16, a: 0.90 });
       canvas.setPointerCapture && canvas.setPointerCapture(e.pointerId);
       haptic('light');
     });
@@ -1928,8 +2256,8 @@
       if (!dragging3d) return;
       const dx = e.clientX - lastPx, dy = e.clientY - lastPy;
       lastPx = e.clientX; lastPy = e.clientY;
-      rotY += dx * 0.015; rotX += dy * 0.015;
-      velY = dx * 0.0032; velX = dy * 0.0022;
+      rotY += dx * 0.014; rotX += dy * 0.014;
+      velY = dx * 0.0030; velX = dy * 0.0020;
     });
     canvas.addEventListener('pointerup', () => { dragging3d = false; });
     canvas.addEventListener('pointercancel', () => { dragging3d = false; });
@@ -1944,8 +2272,8 @@
 
     function _proj(x, y, z, rx, ry, rad) {
       const [x1, y1, z2] = _rotPt(x, y, z, rx, ry);
-      const scale = 2.95 / (2.95 - z2);
-      return [110 + x1 * rad * scale, 110 + y1 * rad * scale, z2, scale, x1, y1];
+      const scale = 2.65 / (2.65 - z2);
+      return [_HALF + x1 * rad * scale, _HALF + y1 * rad * scale, z2, scale, x1, y1];
     }
 
     // Minimal local kill-switch state synced optionally with /api/v8/companion
@@ -1972,161 +2300,186 @@
 
     function drawFace() {
       tick++;
+      const tSec = tick * 0.01667;
       micLevel += (micLevelTarget - micLevel) * 0.22;
       micLevelTarget *= 0.90;
       pulseBoost *= 0.92;
+      if (shockPhase > 0) {
+        shockPhase += 0.038;
+        if (shockPhase > 1.35) shockPhase = 0;
+      }
 
       const energy = _v8Killed ? 0.0 : (
-        isSpeaking ? (0.48 + 0.35 * Math.abs(Math.sin(tick * 0.22)))
-          : (isListening ? (0.30 + micLevel * 0.75) : (activeCall.active ? 0.38 : 0.10))
+        isSpeaking ? (0.46 + 0.34 * Math.abs(Math.sin(tick * 0.22)))
+          : (isListening ? (0.28 + micLevel * 0.72) : (activeCall.active ? 0.36 : 0.12))
       );
       const modeTxt = document.getElementById('coreModeLabel');
       if (modeTxt) {
         const deg = (((Math.round(rotY * 57.3) % 360) + 360) % 360);
         modeTxt.innerText = _v8Killed ? 'KILLED' : (
-          activeCall.active ? 'CALL LIVE' : (isListening ? 'LISTENING' : (isSpeaking ? 'SPEAKING' : `v7.1 · ${String(deg).padStart(3, '0')}°`))
+          activeCall.active ? 'CALL LIVE' : (isListening ? 'LISTENING' : (isSpeaking ? 'SPEAKING' : `v12.0 · 38K VFX · ${String(deg).padStart(3, '0')}°`))
         );
       }
 
       if (!dragging3d && !_reducedMotion && !_v8Killed) {
-        const baseSpin = isSpeaking ? 0.017 : (isListening ? 0.013 + micLevel * 0.018 : 0.0068);
+        const baseSpin = isSpeaking ? 0.014 : (isListening ? 0.011 + micLevel * 0.016 : 0.0058);
         velY += (baseSpin - velY) * 0.04;
-        velX += (0.0019 - velX) * 0.04;
+        velX += (0.0015 - velX) * 0.04;
         rotY += velY;
         rotX += velX;
       }
 
-      ctx.clearRect(0, 0, _CS, _CS);
-      const cx = 110, cy = 110;
-      const rCore = 45 + energy * 9 + pulseBoost * 6;
+      // Synchronized gimbal angles shared by WebGL particle rings + crisp 2D hairline arcs
+      const ringTiltX = [
+        1.18 + Math.sin(tick * 0.008) * 0.16,
+        0.56 - Math.cos(tick * 0.009) * 0.20,
+        -0.78 + Math.sin(tick * 0.011) * 0.22
+      ];
+      const ringTiltY = [tick * 0.010, -tick * 0.014, tick * 0.018];
+      const ringRadN = [0.78 + energy * 0.04, 0.65 + energy * 0.035, 0.53 + energy * 0.03];
+      const pxScale = _HALF * 0.84;
 
-      // Ambient monochrome volumetric halo
-      const grd = ctx.createRadialGradient(cx, cy, 4, cx, cy, 98);
-      grd.addColorStop(0, `rgba(255,255,255,${_v8Killed ? 0.05 : 0.20 + energy * 0.16})`);
-      grd.addColorStop(0.50, `rgba(255,255,255,${0.04 + energy * 0.04})`);
+      // 1. Render 26,000 GPU-accelerated micro-particles with depth-of-field & rim lighting
+      if (_glState) {
+        const { gl, count, u } = _glState;
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.uniform1f(u.time, tSec);
+        gl.uniform1f(u.rotX, rotX);
+        gl.uniform1f(u.rotY, rotY);
+        gl.uniform1f(u.energy, energy);
+        gl.uniform1f(u.pulse, pulseBoost);
+        gl.uniform1f(u.shock, shockPhase);
+        gl.uniform1f(u.killed, _v8Killed ? 1.0 : 0.0);
+        gl.uniform1f(u.dpr, _dpr);
+        gl.uniform3f(u.rTiltX, ringTiltX[0], ringTiltX[1], ringTiltX[2]);
+        gl.uniform3f(u.rTiltY, ringTiltY[0], ringTiltY[1], ringTiltY[2]);
+        gl.uniform3f(u.rRad, ringRadN[0], ringRadN[1], ringRadN[2]);
+        gl.drawArrays(gl.POINTS, 0, count);
+      }
+
+      // 2. Render razor-sharp optical HUD hairlines, calibration ticks, glass crescent & shockwaves
+      ctx.clearRect(0, 0, _CS, _CS);
+      const cx = _HALF, cy = _HALF;
+      const rCore = (0.43 + energy * 0.085 + pulseBoost * 0.06) * pxScale;
+
+      // Subtle volumetric ambient glow
+      const grd = ctx.createRadialGradient(cx, cy, 2, cx, cy, 114);
+      grd.addColorStop(0, `rgba(255,255,255,${_v8Killed ? 0.04 : 0.16 + energy * 0.14})`);
+      grd.addColorStop(0.45, `rgba(210,220,235,${0.04 + energy * 0.04})`);
       grd.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = grd;
-      ctx.beginPath(); ctx.arc(cx, cy, 98, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx, cy, 114, 0, Math.PI * 2); ctx.fill();
+
+      // Subtle horizontal anamorphic optical streak from central photonic core
+      if (!_v8Killed) {
+        const streakW = 58 + energy * 34 + pulseBoost * 24;
+        const sg = ctx.createLinearGradient(cx - streakW, cy, cx + streakW, cy);
+        sg.addColorStop(0, 'rgba(255,255,255,0)');
+        sg.addColorStop(0.5, `rgba(255,255,255,${0.16 + energy * 0.18 + pulseBoost * 0.14})`);
+        sg.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = sg;
+        ctx.fillRect(cx - streakW, cy - 0.85, streakW * 2, 1.7);
+      }
 
       // Tap shockwave ripples
       for (let i = _shockwaves.length - 1; i >= 0; i--) {
         const sw = _shockwaves[i];
-        sw.r += 2.6; sw.a *= 0.92;
+        sw.r += 2.9; sw.a *= 0.92;
         ctx.strokeStyle = `rgba(255,255,255,${sw.a})`;
-        ctx.lineWidth = 1.1;
+        ctx.lineWidth = 1.0;
         ctx.beginPath(); ctx.arc(cx, cy, sw.r, 0, Math.PI * 2); ctx.stroke();
-        if (sw.a < 0.03 || sw.r > 106) _shockwaves.splice(i, 1);
+        if (sw.a < 0.03 || sw.r > 118) _shockwaves.splice(i, 1);
       }
 
-      // Triple calibrated 3D gyroscopic gimbal rings
-      const rings = [
-        { rad: 82 + energy * 5, tiltX: 1.18 + Math.sin(tick * 0.008) * 0.16, tiltY: tick * 0.011, alpha: 0.26 + energy * 0.22, w: 0.95, ticks: true },
-        { rad: 69 + energy * 4, tiltX: 0.56 - Math.cos(tick * 0.009) * 0.20, tiltY: -tick * 0.015, alpha: 0.46 + energy * 0.22, w: 1.25, ticks: false },
-        { rad: 56 + energy * 3, tiltX: -0.78 + Math.sin(tick * 0.011) * 0.22, tiltY: tick * 0.019, alpha: 0.28 + energy * 0.18, w: 0.85, ticks: false },
-      ];
-      for (const rg of rings) {
+      // Crisp thin machined gimbal hairlines synchronized with WebGL particle rings
+      for (let idx = 0; idx < 3; idx++) {
+        const rad = ringRadN[idx] * pxScale;
         ctx.beginPath();
         for (let s = 0; s <= 72; s++) {
           const ang = (s / 72) * Math.PI * 2;
-          const [px, py] = _proj(Math.cos(ang), Math.sin(ang), 0, rg.tiltX, rg.tiltY, rg.rad);
+          const [px, py] = _proj(Math.cos(ang), Math.sin(ang), 0, ringTiltX[idx], ringTiltY[idx], rad);
           if (s === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
         }
-        ctx.strokeStyle = `rgba(255,255,255,${_v8Killed ? 0.12 : rg.alpha})`;
-        ctx.lineWidth = rg.w;
+        ctx.strokeStyle = `rgba(255,255,255,${_v8Killed ? 0.09 : (idx === 1 ? 0.30 : 0.16) + energy * 0.10})`;
+        ctx.lineWidth = idx === 1 ? 0.85 : 0.65;
         ctx.stroke();
-        if (rg.ticks) {
-          for (let t = 0; t < 12; t++) {
-            const ta = (t / 12) * Math.PI * 2;
-            const [x1, y1] = _proj(Math.cos(ta), Math.sin(ta), 0, rg.tiltX, rg.tiltY, rg.rad - 2.5);
-            const [x2, y2] = _proj(Math.cos(ta), Math.sin(ta), 0, rg.tiltX, rg.tiltY, rg.rad + 2.5);
+        if (idx === 0) {
+          for (let t = 0; t < 16; t++) {
+            const ta = (t / 16) * Math.PI * 2;
+            const [x1, y1] = _proj(Math.cos(ta), Math.sin(ta), 0, ringTiltX[idx], ringTiltY[idx], rad - 2.6);
+            const [x2, y2] = _proj(Math.cos(ta), Math.sin(ta), 0, ringTiltX[idx], ringTiltY[idx], rad + 2.6);
             ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
-            ctx.strokeStyle = `rgba(255,255,255,${_v8Killed ? 0.10 : 0.42})`;
-            ctx.lineWidth = 1.0; ctx.stroke();
+            ctx.strokeStyle = `rgba(255,255,255,${_v8Killed ? 0.08 : 0.34})`;
+            ctx.lineWidth = 0.8; ctx.stroke();
           }
         }
       }
 
-      // Reactive 56-bar radial precision dial waveform
-      const bars = 56;
+      // Reactive 72-bar precision radial dial waveform
+      const bars = 72;
       for (let i = 0; i < bars; i++) {
-        const a = (i / bars) * Math.PI * 2 + tick * 0.004;
-        const amp = _v8Killed ? 1.0 : (
-          isSpeaking ? 3 + Math.abs(Math.sin(tick * 0.28 + i * 0.65)) * 12
-            : (isListening ? 2 + Math.abs(Math.sin(tick * 0.22 + i * 0.85)) * (4 + micLevel * 18) : (i % 7 === 0 ? 4.2 : 1.5))
+        const a = (i / bars) * Math.PI * 2 + tick * 0.003;
+        const amp = _v8Killed ? 0.9 : (
+          isSpeaking ? 2.5 + Math.abs(Math.sin(tick * 0.28 + i * 0.55)) * 11
+            : (isListening ? 2 + Math.abs(Math.sin(tick * 0.22 + i * 0.72)) * (4 + micLevel * 16) : (i % 9 === 0 ? 4.4 : 1.3))
         );
-        const r0 = 90, r1 = 90 + amp;
+        const r0 = 102, r1 = 102 + amp;
         ctx.beginPath();
         ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
         ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
-        ctx.strokeStyle = `rgba(255,255,255,${isSpeaking || isListening ? 0.62 : (i % 7 === 0 ? 0.34 : 0.14)})`;
-        ctx.lineWidth = i % 7 === 0 ? 1.4 : 1.0;
+        ctx.strokeStyle = `rgba(255,255,255,${isSpeaking || isListening ? 0.58 : (i % 9 === 0 ? 0.32 : 0.11)})`;
+        ctx.lineWidth = i % 9 === 0 ? 1.2 : 0.8;
         ctx.stroke();
       }
 
-      // Depth-sorted Lambertian-lit geodesic icosahedron facets (true 3D obsidian glass feel!)
+      // Crisp geodesic wireframe accent + vertex glints (fallback adds full shaded faces + 140 orb particles)
       const pVerts = _verts.map(([x, y, z]) => _proj(x, y, z, rotX, rotY, rCore));
-      const lightDir = [-0.42, -0.58, 0.70];
-      const sortedFaces = _faces.map((f) => {
-        const a = pVerts[f[0]], b = pVerts[f[1]], c = pVerts[f[2]];
-        const avgZ = (a[2] + b[2] + c[2]) / 3;
-        const ux = b[4] - a[4], uy = b[5] - a[5], uz = b[2] - a[2];
-        const vx = c[4] - a[4], vy = c[5] - a[5], vz = c[2] - a[2];
-        let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-        const nl = Math.hypot(nx, ny, nz) || 1;
-        nx /= nl; ny /= nl; nz /= nl;
-        const ndl = Math.max(0, nx * lightDir[0] + ny * lightDir[1] + nz * lightDir[2]);
-        return { f, a, b, c, avgZ, nz, ndl };
-      }).filter(it => it.nz > -0.15).sort((p, q) => p.avgZ - q.avgZ);
-
-      for (const it of sortedFaces) {
-        const shade = Math.min(0.28, 0.02 + it.ndl * 0.20 + energy * 0.06);
-        ctx.fillStyle = `rgba(255,255,255,${_v8Killed ? 0.02 : shade})`;
-        ctx.beginPath();
-        ctx.moveTo(it.a[0], it.a[1]);
-        ctx.lineTo(it.b[0], it.b[1]);
-        ctx.lineTo(it.c[0], it.c[1]);
-        ctx.closePath();
-        ctx.fill();
+      if (!_glState) {
+        const lightDir = [-0.42, -0.58, 0.70];
+        const sortedFaces = _faces.map((f) => {
+          const a = pVerts[f[0]], b = pVerts[f[1]], c = pVerts[f[2]];
+          const avgZ = (a[2] + b[2] + c[2]) / 3;
+          const ux = b[4] - a[4], uy = b[5] - a[5], uz = b[2] - a[2];
+          const vx = c[4] - a[4], vy = c[5] - a[5], vz = c[2] - a[2];
+          let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          nx /= nl; ny /= nl; nz /= nl;
+          return { a, b, c, avgZ, nz, ndl: Math.max(0, nx * lightDir[0] + ny * lightDir[1] + nz * lightDir[2]) };
+        }).filter(it => it.nz > -0.15).sort((p, q) => p.avgZ - q.avgZ);
+        for (const it of sortedFaces) {
+          ctx.fillStyle = `rgba(255,255,255,${_v8Killed ? 0.02 : Math.min(0.24, 0.02 + it.ndl * 0.18 + energy * 0.05)})`;
+          ctx.beginPath(); ctx.moveTo(it.a[0], it.a[1]); ctx.lineTo(it.b[0], it.b[1]); ctx.lineTo(it.c[0], it.c[1]); ctx.closePath(); ctx.fill();
+        }
+        for (const p of _orbParticles) {
+          if (!_reducedMotion && !_v8Killed) p.a += p.s * (isSpeaking || isListening ? 1.85 : 1);
+          const [px, py, z] = _proj(Math.cos(p.a), Math.sin(p.a) * 0.42, Math.sin(p.a) * 0.9, p.tilt, rotY * 0.22, p.r);
+          ctx.fillStyle = `rgba(255,255,255,${_v8Killed ? 0.06 : Math.max(0.10, 0.40 + z * 0.34)})`;
+          ctx.beginPath(); ctx.arc(px, py, z > 0 ? 1.25 : 0.7, 0, Math.PI * 2); ctx.fill();
+        }
       }
 
-      // Crisp geodesic wireframe edges + depth-scaled vertex nodes
-      ctx.lineWidth = 1.05;
+      ctx.lineWidth = _glState ? 0.55 : 1.0;
       for (const [i, j] of _edges) {
         const a = pVerts[i], b = pVerts[j];
         const depth = (a[2] + b[2]) * 0.5;
-        const alpha = Math.max(0.14, Math.min(0.96, 0.44 + depth * 0.48 + energy * 0.16));
-        ctx.strokeStyle = `rgba(255,255,255,${_v8Killed ? 0.16 : alpha})`;
+        const alpha = Math.max(0.08, Math.min(_glState ? 0.46 : 0.92, (_glState ? 0.22 : 0.42) + depth * 0.28 + energy * 0.12));
+        ctx.strokeStyle = `rgba(255,255,255,${_v8Killed ? 0.10 : alpha})`;
         ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
       }
       for (const [px, py, z] of pVerts) {
-        const alpha = Math.max(0.25, Math.min(1, 0.62 + z * 0.38));
-        ctx.fillStyle = `rgba(255,255,255,${_v8Killed ? 0.2 : alpha})`;
-        ctx.beginPath(); ctx.arc(px, py, z > 0 ? 2.3 : 1.3, 0, Math.PI * 2); ctx.fill();
+        if (z > 0.1) {
+          ctx.fillStyle = `rgba(255,255,255,${_v8Killed ? 0.18 : 0.72 + z * 0.25})`;
+          ctx.beginPath(); ctx.arc(px, py, 1.55, 0, Math.PI * 2); ctx.fill();
+        }
       }
 
-      // Counter-rotating inner octahedron crystal (true multi-shell parallax)
-      const oVerts = _octV.map(([x, y, z]) => _proj(x, y, z, -rotX * 1.4, -rotY * 1.6, rCore * 0.54));
-      ctx.lineWidth = 0.9;
-      for (const [i, j] of _octE) {
-        const a = oVerts[i], b = oVerts[j];
-        ctx.strokeStyle = `rgba(255,255,255,${_v8Killed ? 0.12 : 0.42 + energy * 0.25})`;
-        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
-      }
-
-      // Orbital signal particles
-      for (const p of _orbParticles) {
-        if (!_reducedMotion && !_v8Killed) p.a += p.s * (isSpeaking || isListening ? 1.85 : 1);
-        const [px, py, z] = _proj(Math.cos(p.a), Math.sin(p.a) * 0.42, Math.sin(p.a) * 0.9, p.tilt, rotY * 0.22, p.r);
-        ctx.fillStyle = `rgba(255,255,255,${_v8Killed ? 0.08 : Math.max(0.12, 0.44 + z * 0.36)})`;
-        ctx.beginPath(); ctx.arc(px, py, z > 0 ? 1.55 : 0.85, 0, Math.PI * 2); ctx.fill();
-      }
-
-      // Solid gleaming inner machined aperture core
-      const innerR = 11.5 + energy * 4 + (_reducedMotion ? 0 : Math.sin(tick * 0.08) * 1.1);
-      const ic = ctx.createRadialGradient(cx - 3.2, cy - 3.2, 0.8, cx, cy, innerR);
+      // Pinpoint white-hot machined central aperture dot
+      const innerR = 7.5 + energy * 3.2 + (_reducedMotion ? 0 : Math.sin(tick * 0.08) * 0.8);
+      const ic = ctx.createRadialGradient(cx - 1.8, cy - 1.8, 0.5, cx, cy, innerR);
       ic.addColorStop(0, _v8Killed ? '#666666' : '#FFFFFF');
-      ic.addColorStop(0.62, _v8Killed ? '#2B2B2B' : '#CFCFCF');
-      ic.addColorStop(1, 'rgba(255,255,255,0.06)');
+      ic.addColorStop(0.55, _v8Killed ? '#2B2B2B' : 'rgba(235,242,255,0.72)');
+      ic.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = ic;
       ctx.beginPath(); ctx.arc(cx, cy, innerR, 0, Math.PI * 2); ctx.fill();
 
