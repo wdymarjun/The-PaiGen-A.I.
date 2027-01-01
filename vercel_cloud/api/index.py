@@ -1247,75 +1247,64 @@ class handler(BaseHTTPRequestHandler):
                 self.wfile.write(cached_mp3)
                 return
 
-            headers_sent = False
             try:
                 import asyncio as _aio
                 import edge_tts as _edge_tts
 
-                # Stream MP3 frames immediately via chunked HTTP response (~1.1s TTFB!)
+                # Collect clean MP3 bytes and send with exact Content-Length (prevents Render proxy
+                # from leaking raw HTTP/1.0 manual chunked-encoding hex prefixes into the MP3 stream!).
                 full_buf = bytearray()
 
-                async def _stream_edge(v_name: str) -> bool:
-                    nonlocal headers_sent
+                async def _fetch_edge(v_name: str) -> bytes:
+                    buf = bytearray()
                     comm = _edge_tts.Communicate(text=spoken_text, voice=v_name, rate=rate_ov, pitch=pitch_ov)
-                    got_any = False
                     async for chunk in comm.stream():
                         if chunk.get("type") == "audio" and chunk.get("data"):
-                            data = chunk["data"]
-                            got_any = True
-                            if len(full_buf) + len(data) <= _TTS_CACHE_MAX_BYTES:
-                                full_buf.extend(data)
-                            if not headers_sent:
-                                self.send_response(200)
-                                self.send_header("Content-Type", "audio/mpeg")
-                                self.send_header("Transfer-Encoding", "chunked")
-                                self.send_header("Cache-Control", "no-store")
-                                self.send_header("X-PaiGen-Voice", v_name)
-                                self.send_header("X-PaiGen-Rate", rate_ov)
-                                self.send_header("X-PaiGen-Pitch", pitch_ov)
-                                self.send_header("X-PaiGen-Cache", "MISS")
-                                self.send_header("Access-Control-Allow-Origin", "*")
-                                self.end_headers()
-                                headers_sent = True
-                            self.wfile.write(f"{len(data):X}\r\n".encode("ascii") + data + b"\r\n")
-                            self.wfile.flush()
-                    return got_any
+                            buf.extend(chunk["data"])
+                            if len(buf) > _TTS_CACHE_MAX_BYTES:
+                                break
+                    return bytes(buf)
 
                 last_err = None
+                used_voice = target_voice
+                mp3_bytes = b""
                 for cand in candidates:
                     try:
-                        ok = _aio.run(_aio.wait_for(_stream_edge(cand), timeout=8.5))
-                        if ok:
+                        out = _aio.run(_aio.wait_for(_fetch_edge(cand), timeout=8.5))
+                        if out and len(out) >= 256:
+                            mp3_bytes = out
+                            used_voice = cand
                             break
                     except Exception as cand_exc:
                         last_err = cand_exc
-                        if headers_sent:
-                            break
                         continue
 
-                if headers_sent:
-                    try:
-                        self.wfile.write(b"0\r\n\r\n")
-                        self.wfile.flush()
-                    except (BrokenPipeError, ConnectionResetError, OSError):
-                        pass
-                    if full_buf:
-                        entry_bytes = bytes(full_buf)
-                        with _TTS_CACHE_LOCK:
-                            _CLOUD_TTS_CACHE[ck] = entry_bytes
-                            _CLOUD_TTS_CACHE.move_to_end(ck)
-                            total_b = sum(len(v) for v in _CLOUD_TTS_CACHE.values())
-                            while len(_CLOUD_TTS_CACHE) > _TTS_CACHE_MAX_ITEMS or total_b > _TTS_CACHE_MAX_BYTES:
-                                _, evicted = _CLOUD_TTS_CACHE.popitem(last=False)
-                                total_b -= len(evicted)
+                if mp3_bytes:
+                    with _TTS_CACHE_LOCK:
+                        _CLOUD_TTS_CACHE[ck] = mp3_bytes
+                        _CLOUD_TTS_CACHE.move_to_end(ck)
+                        total_b = sum(len(v) for v in _CLOUD_TTS_CACHE.values())
+                        while len(_CLOUD_TTS_CACHE) > _TTS_CACHE_MAX_ITEMS or total_b > _TTS_CACHE_MAX_BYTES:
+                            _, evicted = _CLOUD_TTS_CACHE.popitem(last=False)
+                            total_b -= len(evicted)
+                    self.send_response(200)
+                    self._cors_headers()
+                    self.send_header("Content-Type", "audio/mpeg")
+                    self.send_header("Content-Length", str(len(mp3_bytes)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-PaiGen-Voice", used_voice)
+                    self.send_header("X-PaiGen-Rate", rate_ov)
+                    self.send_header("X-PaiGen-Pitch", pitch_ov)
+                    self.send_header("X-PaiGen-Cache", "MISS")
+                    self.end_headers()
+                    self.wfile.write(mp3_bytes)
                     return
                 err_msg = f"edge-tts failed: {last_err}" if last_err else "edge-tts returned empty audio"
                 emit_log("WARN", "TTS", err_msg, {"voice": target_voice})
                 self._send_json({"status": "error", "message": err_msg}, status=502)
             except Exception as e:
                 emit_log("ERROR", "TTS", f"edge-tts crashed: {e}", {"voice": target_voice})
-                if not headers_sent:
-                    self._send_json({"status": "error", "message": f"edge-tts failed: {e}"}, status=500)
+                self._send_json({"status": "error", "message": f"edge-tts failed: {e}"}, status=500)
             return
 
         if path == "/api/app/version":

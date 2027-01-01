@@ -79,9 +79,12 @@ class TestVoicePitchSpeedAndLatency(unittest.TestCase):
                 self.assertEqual(r.headers.get("X-PaiGen-Voice"), "en-GB-RyanNeural")
                 self.assertEqual(r.headers.get("X-PaiGen-Rate"), "+0%")
                 self.assertEqual(r.headers.get("X-PaiGen-Pitch"), "+0Hz")
+            # Verify valid MPEG MP3 frame header (no leaked HTTP chunked-encoding hex prefixes!)
+            self.assertEqual(r.headers.get("X-PaiGen-Cache"), "MISS")
+            self.assertEqual(int(r.headers.get("Content-Length") or "0"), len(mp3_en))
+            self.assertTrue(mp3_en[:2] in (b"\xff\xf3", b"\xff\xfb", b"\xff\xf2") or mp3_en[:3] == b"ID3", f"Corrupt MP3 header: {mp3_en[:4].hex()}")
             # 25+ words at 48kbps (~6KB/s) => expected >= 30KB if full sentence spoken
             self.assertGreaterEqual(len(mp3_en), 30000, f"EN MP3 looks truncated: {len(mp3_en)} bytes")
-            self.assertEqual(mp3_en[:2], b"\xff\xf3") if mp3_en[:2] == b"\xff\xf3" else self.assertIn(mp3_en[0:1], (b"\xff", b"I"))
 
             # Cache HIT should be near-instant (<0.2s)
             t1 = time.time()
