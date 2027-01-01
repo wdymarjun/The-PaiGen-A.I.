@@ -21,8 +21,15 @@ HOOK_SCRIPT = """#!/bin/sh
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT" || exit 0
 echo "[RSI v8 Post-Update Audit] Inspecting full system A->Z..."
-python -m paigen.rsi.rsi_v8_governor scan --offline --no-ai >/tmp/paigen_rsi_v8_last.json 2>/dev/null || python -m paigen.rsi.rsi_v8_governor scan --offline --no-ai >/dev/null 2>&1 || true
-python -c "import sqlite3, json; c=sqlite3.connect('data/rsi_v8_admin.db'); r=c.execute('SELECT scan_id, overall_status, pass_count, warn_count, fail_count FROM scans ORDER BY created_at DESC LIMIT 1').fetchone(); p=c.execute(\"SELECT COUNT(*) FROM proposals WHERE status='PENDING_ADMIN'\").fetchone()[0]; print(f'[RSI v8] {r[0]} status={r[1]} PASS={r[2]} WARN={r[3]} FAIL={r[4]} PENDING_ADMIN={p}') if r else None" 2>/dev/null || true
+python -m paigen.rsi.rsi_v8_governor scan --offline --no-ai >/dev/null 2>&1 || true
+python - <<'PY' || true
+import sqlite3
+c = sqlite3.connect("data/rsi_v8_admin.db")
+r = c.execute("SELECT scan_id, overall_status, pass_count, warn_count, fail_count FROM scans ORDER BY created_at DESC LIMIT 1").fetchone()
+p = c.execute("SELECT COUNT(*) FROM proposals WHERE status='PENDING_ADMIN'").fetchone()[0]
+if r:
+    print(f"[RSI v8] {r[0]} status={r[1]} PASS={r[2]} WARN={r[3]} FAIL={r[4]} PENDING_ADMIN={p}")
+PY
 exit 0
 """
 
