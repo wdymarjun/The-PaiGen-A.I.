@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # PaiGen AI — Pure Android SDK APK Compiler & Signer (Zero-Gradle Fast Build)
 # Uses Android SDK (aapt2, d8, zipalign, apksigner) + Android Studio JBR JDK
 # ==============================================================================
@@ -99,3 +99,16 @@ $CloudStampPath = Join-Path (Split-Path $Root -Parent) "vercel_cloud\release_man
 $SizeMB = [math]::Round((Get-Item $FinalApk).Length / 1KB, 1)
 Write-Host "`n[+] SUCCESS! Built & verified signed APK: $FinalApk ($SizeMB KB)"
 Write-Host "[i] Remember to commit android/dist/* AND vercel_cloud/release_manifest.json together for Render OTA."
+
+# Automatic read-only RSI v8 post-update A->Z system audit (never blocks build, never auto-modifies)
+$RepoRoot = Split-Path $Root -Parent
+try {
+    Push-Location $RepoRoot
+    Write-Host "[RSI v8 Post-Update Audit] Running A->Z inspection after APK build..."
+    python -m paigen.rsi.rsi_v8_governor scan --offline --no-ai | Out-Null
+    python -c "import sqlite3; c=sqlite3.connect('data/rsi_v8_admin.db'); r=c.execute('SELECT scan_id, overall_status, pass_count, warn_count, fail_count FROM scans ORDER BY created_at DESC LIMIT 1').fetchone(); p=c.execute(\"SELECT COUNT(*) FROM proposals WHERE status='PENDING_ADMIN'\").fetchone()[0]; print(f'[RSI v8] {r[0]} status={r[1]} PASS={r[2]} WARN={r[3]} FAIL={r[4]} PENDING_ADMIN={p}')"
+} catch {
+    Write-Host "[RSI v8] Post-build audit skipped: $_"
+} finally {
+    Pop-Location
+}
