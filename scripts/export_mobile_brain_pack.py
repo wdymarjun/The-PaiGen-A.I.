@@ -17,7 +17,9 @@ from training.rlvr_rewards import ALLOWED_ACTIONS
 
 
 def build_pack() -> Path:
-    sys_path = ROOT / "scripts" / "v9_system_prompt.txt"
+    sys_path = ROOT / "scripts" / "v11_system_prompt.txt"
+    if not sys_path.is_file():
+        sys_path = ROOT / "scripts" / "v9_system_prompt.txt"
     sys_prompt = sys_path.read_text(encoding="utf-8").strip()
 
     store = SelfLogicStore(ROOT / "output" / "rsi" / "learned_logic_rules.json")
@@ -44,12 +46,13 @@ def build_pack() -> Path:
     rr = v7_audit.get("residual_routing") or {}
 
     pack = {
-        "pack_version": "paigen-mobile-brain-v11.0.0",
-        "source_rsi_gen": "gen10_v7_audit",
+        "pack_version": "paigen-mobile-brain-v13.0.0",
+        "source_rsi_gen": "gen11_v7_audit",
         "rsi_version": "v7",
         "rsi_versions": ["v1", "v2", "v3", "v4", "v5", "v6", "v7"],
-        "source_model_digest": "12ce3140a6c5",
+        "source_model_digest": "paigen-v11",
         "lineage_count": lineage_count,
+        "on_device_memory_rag": True,
         "decoding_preset": {
             "name": "ultra_det",
             "temperature": 0.0,
@@ -64,6 +67,7 @@ def build_pack() -> Path:
             "unseen_holdout": "8/8 (100.0%)",
             "azr_edge": "4/4 (100.0%)",
             "ood_v7_raw": f"{ood_raw.get('passed', 0)}/{ood_raw.get('total', 16)}",
+            "ood_v7_hybrid": f"{(v7_audit.get('ood_hybrid') or {}).get('passed', 0)}/{(v7_audit.get('ood_hybrid') or {}).get('total', 16)}",
             "ood_v7_seed": v7_audit.get("ood_seed"),
             "residual_gaps_open": int(rr.get("residual_count", 0)),
             "redteam_v6_raw": "10/12 (83.3%)",

@@ -1573,6 +1573,42 @@
         <div class="card-hdr">
           <span class="card-title"><svg class="ico-svg" viewBox="0 0 24 24">
               <use href="#i-vault" />
+            </svg>Personal Memory &amp; RAG</span>
+          <span class="pill" id="memCountPill" style="font-variant-numeric:tabular-nums;">0 saved</span>
+        </div>
+        <div class="subtle-note">100% local SQLite memory — notes, tasks, schedule &amp; file facts injected privately into answers.</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-cyan btn-sm" onclick="haptic();setMemFilter('all')">All</button>
+          <button class="btn btn-ghost btn-sm" onclick="haptic();setMemFilter('note')">Notes</button>
+          <button class="btn btn-ghost btn-sm" onclick="haptic();setMemFilter('task')">Tasks</button>
+          <button class="btn btn-ghost btn-sm" onclick="haptic();setMemFilter('event')">Schedule</button>
+          <button class="btn btn-ghost btn-sm" onclick="haptic();setMemFilter('file')">Files</button>
+        </div>
+        <input id="memSearchInp" class="txt-input" placeholder="Search memory (RAG)..." oninput="renderPersonalMemory()">
+        <div style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--line);padding-top:10px;">
+          <div style="display:flex;gap:8px;">
+            <select id="memKindSel" class="txt-input" style="width:118px;">
+              <option value="note">Note</option>
+              <option value="task">Task</option>
+              <option value="event">Schedule</option>
+              <option value="file">File fact</option>
+            </select>
+            <input id="memMetaInp" class="txt-input" placeholder="Due / tag / filename (optional)" style="flex:1;">
+          </div>
+          <div style="display:flex;gap:8px;">
+            <input id="memBodyInp" class="txt-input" placeholder="What should PaiGen remember?" style="flex:1;" onkeydown="if(event.key==='Enter') savePersonalMemoryUi()">
+            <button class="btn btn-cyan btn-sm" onclick="haptic();savePersonalMemoryUi()">Save</button>
+          </div>
+        </div>
+        <div id="memListBox" style="display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto;">
+          <div class="subtle-note" style="text-align:center;padding:14px 8px;">No memories saved yet. Try saying "remember that my exam is on Monday".</div>
+        </div>
+      </div>
+
+      <div class="card card-reticle">
+        <div class="card-hdr">
+          <span class="card-title"><svg class="ico-svg" viewBox="0 0 24 24">
+              <use href="#i-vault" />
             </svg>Saved recordings</span>
           <span class="pill" style="font-variant-numeric:tabular-nums;">Encrypted local</span>
         </div>
@@ -3058,6 +3094,60 @@
       // Safety wall: block destructive phone commands & unsafe URL schemes
       if (/\b(factory\s+reset|wipe\s+phone|format\s+storage|uninstall\s+)\b|javascript:|file:\/\//i.test(low)) {
         return { ok: false, blocked: true, reply: 'Blocked by PaiGen Sentinel: unsafe phone command rejected.' };
+      }
+
+      // ─── Offline Personal On-Device Memory / RAG Voice & Chat Commands ───
+      if (PaiGenNative.memorySave && PaiGenNative.memorySearch && PaiGenNative.memoryList) {
+        const memTaskM = q.match(/^(?:add\s+task|todo|remind\s+me\s+to)\s*[:\-]?\s*(.+)$/i);
+        if (memTaskM) {
+          const txt = memTaskM[1].trim();
+          const id = PaiGenNative.memorySave('task', txt, txt, '');
+          if (typeof renderPersonalMemory === 'function') renderPersonalMemory();
+          return { ok: id > 0, reply: id > 0 ? `Saved task on-device, sir: ${txt}.` : 'Could not save that task.' };
+        }
+        const memEventM = q.match(/^(?:add\s+(?:event|schedule)|schedule\s*[:\-])\s*(.+)$/i);
+        if (memEventM) {
+          const txt = memEventM[1].trim();
+          const id = PaiGenNative.memorySave('event', txt, txt, '');
+          if (typeof renderPersonalMemory === 'function') renderPersonalMemory();
+          return { ok: id > 0, reply: id > 0 ? `Added to your local schedule, sir: ${txt}.` : 'Could not save that schedule entry.' };
+        }
+        const memNoteM = q.match(/^(?:remember(?:\s+that|\s+note)?|save\s+note|note)\s*[:\-]?\s*(.+)$/i);
+        if (memNoteM && !/^my\s+face\b/i.test(memNoteM[1])) {
+          const txt = memNoteM[1].trim();
+          const id = PaiGenNative.memorySave('note', txt, txt, '');
+          if (typeof renderPersonalMemory === 'function') renderPersonalMemory();
+          return { ok: id > 0, reply: id > 0 ? `Remembered privately on your phone, sir: ${txt}.` : 'Could not save that note.' };
+        }
+        if (/^(?:show|list|what(?:'s|\s+is|\s+are))\s+(?:my\s+)?(?:tasks?|todos?|pending\s+tasks?)\??$/i.test(low)) {
+          try {
+            const arr = JSON.parse(PaiGenNative.memoryList('task', 8)).filter(x => !x.done);
+            if (!arr.length) return { ok: true, reply: 'You have no pending tasks saved on-device, sir.' };
+            return { ok: true, reply: 'Your open tasks are: ' + arr.map((x, i) => `${i + 1}. ${x.title}`).join('; ') + '.' };
+          } catch (_e) {}
+        }
+        if (/^(?:show|list|what(?:'s|\s+is|\s+are))\s+(?:my\s+)?(?:schedule|events?|calendar)\??$/i.test(low)) {
+          try {
+            const arr = JSON.parse(PaiGenNative.memoryList('event', 8));
+            if (!arr.length) return { ok: true, reply: 'Your local schedule is currently empty, sir.' };
+            return { ok: true, reply: 'Saved schedule: ' + arr.map((x, i) => `${i + 1}. ${x.title}`).join('; ') + '.' };
+          } catch (_e) {}
+        }
+        if (/^(?:show|list)\s+(?:my\s+)?(?:notes?|memor(?:y|ies))\??$/i.test(low)) {
+          try {
+            const arr = JSON.parse(PaiGenNative.memoryList('note', 8));
+            if (!arr.length) return { ok: true, reply: 'No notes are saved on-device yet, sir.' };
+            return { ok: true, reply: 'Recent saved notes: ' + arr.map((x, i) => `${i + 1}. ${x.title}`).join('; ') + '.' };
+          } catch (_e) {}
+        }
+        const recallM = q.match(/^(?:what\s+do\s+you\s+remember\s+about|search\s+(?:my\s+)?memory\s+for|find\s+in\s+(?:my\s+)?memory)\s+(.+?)[\?.!]*$/i);
+        if (recallM) {
+          try {
+            const hits = JSON.parse(PaiGenNative.memorySearch(recallM[1].trim(), 4));
+            if (!hits.length) return { ok: true, reply: `I did not find any saved memory matching "${recallM[1].trim()}", sir.` };
+            return { ok: true, reply: 'From your local memory: ' + hits.map(x => `(${x.kind}) ${x.title}`).join('; ') + '.' };
+          } catch (_e) {}
+        }
       }
 
       // Strip explicit target suffixes so parsers match cleanly
@@ -4925,6 +5015,76 @@
       const el = document.getElementById('appUpdateStatus');
       if (el && msg) el.innerText = msg;
     };
+
+    // ─── Personal On-Device Memory / RAG UI Helpers ───
+    let _memFilter = 'all';
+    function _escHtml(s) {
+      return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+    function setMemFilter(kind) {
+      _memFilter = kind || 'all';
+      renderPersonalMemory();
+    }
+    function savePersonalMemoryUi() {
+      if (!hasNative || !PaiGenNative.memorySave) { alert('On-device memory runs inside the Android APK.'); return; }
+      const kind = (document.getElementById('memKindSel') || {}).value || 'note';
+      const meta = ((document.getElementById('memMetaInp') || {}).value || '').trim();
+      const bodyEl = document.getElementById('memBodyInp');
+      const text = (bodyEl && bodyEl.value ? bodyEl.value : '').trim();
+      if (!text) return;
+      const id = PaiGenNative.memorySave(kind, text.slice(0, 64), text, meta);
+      if (id > 0) {
+        if (bodyEl) bodyEl.value = '';
+        const mEl = document.getElementById('memMetaInp');
+        if (mEl) mEl.value = '';
+        renderPersonalMemory();
+      }
+    }
+    function toggleMemDone(id, done) {
+      if (hasNative && PaiGenNative.memoryMarkDone) { PaiGenNative.memoryMarkDone(id, !done); renderPersonalMemory(); }
+    }
+    function deleteMemItem(id) {
+      if (hasNative && PaiGenNative.memoryDelete) { PaiGenNative.memoryDelete(id); renderPersonalMemory(); }
+    }
+    function renderPersonalMemory() {
+      const listEl = document.getElementById('memListBox');
+      const pill = document.getElementById('memCountPill');
+      if (!listEl) return;
+      if (!hasNative || !PaiGenNative.memoryList) {
+        listEl.innerHTML = '<div class="subtle-note" style="text-align:center;padding:12px;">Open inside PaiGen Android APK for private SQLite memory.</div>';
+        return;
+      }
+      try {
+        const total = PaiGenNative.memoryCount ? PaiGenNative.memoryCount() : 0;
+        if (pill) pill.innerText = `${total} saved`;
+        const q = ((document.getElementById('memSearchInp') || {}).value || '').trim();
+        let items = q ? JSON.parse(PaiGenNative.memorySearch(q, 25)) : JSON.parse(PaiGenNative.memoryList(_memFilter, 30));
+        if (q && _memFilter !== 'all') items = items.filter(x => x.kind === _memFilter);
+        if (!items.length) {
+          listEl.innerHTML = '<div class="subtle-note" style="text-align:center;padding:14px 8px;">No matching memories yet.</div>';
+          return;
+        }
+        listEl.innerHTML = items.map(it => {
+          const isTask = it.kind === 'task';
+          const strike = it.done ? 'text-decoration:line-through;opacity:0.58;' : '';
+          const metaTxt = it.meta ? ` · ${_escHtml(it.meta)}` : '';
+          const doneBtn = isTask
+            ? `<button class="btn btn-ghost btn-sm" style="padding:4px 8px;font-size:11px;" onclick="toggleMemDone(${it.id},${!!it.done})">${it.done ? 'Undo' : 'Done'}</button>`
+            : '';
+          return `<div style="border:1px solid var(--line);border-radius:10px;padding:9px 10px;background:#050505;display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
+            <div style="min-width:0;flex:1;${strike}">
+              <div style="font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--text-2);">${_escHtml(it.kind)}${metaTxt}</div>
+              <div style="font-size:13px;word-break:break-word;margin-top:2px;">${_escHtml(it.content)}</div>
+            </div>
+            <div style="display:flex;gap:4px;flex-shrink:0;">
+              ${doneBtn}
+              <button class="btn btn-ghost btn-sm" style="padding:4px 8px;font-size:11px;" onclick="deleteMemItem(${it.id})">×</button>
+            </div>
+          </div>`;
+        }).join('');
+      } catch (e) {}
+    }
+    setTimeout(renderPersonalMemory, 450);
   </script>
 </body>
 

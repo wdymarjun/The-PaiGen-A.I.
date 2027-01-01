@@ -327,7 +327,7 @@ def _get_v10_system_prompt() -> str:
     global _V10_KERNEL_CACHE
     if _V10_KERNEL_CACHE is not None:
         return _V10_KERNEL_CACHE
-    for cand in (_REPO_ROOT / "scripts" / "v9_system_prompt.txt",):
+    for cand in (_REPO_ROOT / "scripts" / "v11_system_prompt.txt", _REPO_ROOT / "scripts" / "v9_system_prompt.txt"):
         if cand.is_file():
             try:
                 txt = cand.read_text(encoding="utf-8").strip()
@@ -551,8 +551,10 @@ def _cloud_llm_reply(query: str) -> Dict[str, Any]:
     system_prompt = _build_render_system_prompt(query)
     if not detailed:
         system_prompt += (
-            "\n[FLASH RESPONSE MODE]: Match the user's language (English for English, Devanagari Hindi for Hindi). "
-            "Answer accurately in 1 to 3 complete, natural spoken sentences with zero markdown symbols unless detailed output was explicitly asked."
+            "\n[FLASH RESPONSE MODE]: STRICT language mirror — if the user wrote in English, reply in 100% pure English "
+            "using 'sir' (NEVER use Devanagari 'सर' in an English answer). If the user wrote in Hindi or Hinglish, reply "
+            "in refined Devanagari Hindi using 'सर'. Answer accurately in 1 to 3 complete, natural spoken sentences with "
+            "zero markdown symbols unless detailed output was explicitly asked."
         )
 
     # Save user turn to persistent cloud SQLite when core is active

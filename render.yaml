@@ -12,6 +12,7 @@ services:
       paths:
         - vercel_cloud/**
         - paigen/**
+        - scripts/v11_system_prompt.txt
         - scripts/v9_system_prompt.txt
         - android/dist/**
         - android/app/src/main/assets/index.html

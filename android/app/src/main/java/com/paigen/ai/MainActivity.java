@@ -60,6 +60,7 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private CallVaultDbHelper dbHelper;
+    private PersonalMemoryStore memoryStore;
     private CallRecorderManager recorderManager;
     private SpeechRecognizer speechRecognizer;
     private TextToSpeech tts;
@@ -75,6 +76,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         dbHelper = new CallVaultDbHelper(this);
+        memoryStore = new PersonalMemoryStore(this);
         recorderManager = new CallRecorderManager(this);
 
         initTts();
@@ -776,8 +778,14 @@ public class MainActivity extends Activity {
                     : "You are PaiGen AI, Arjun Singh's calm, analytical J.A.R.V.I.S. assistant.";
                 if ("json_step".equals(extraMode)) {
                     sysPrompt += "\nRespond ONLY with ONE raw JSON object: {\"action\":\"...\",\"target\":\"...\",\"text\":\"...\",\"reason\":\"...\"}.";
-                } else if (!detailed) {
-                    sysPrompt += "\n[FLASH MODE]: Match the user's language (English for English, Devanagari Hindi for Hindi). Answer accurately in 1 to 3 complete, natural spoken sentences (no markdown asterisks) unless detailed output is requested.";
+                } else {
+                    String ragCtx = (memoryStore != null) ? memoryStore.buildRagContext(qTxt, 5) : "";
+                    if (!ragCtx.isEmpty()) {
+                        sysPrompt += "\n" + ragCtx;
+                    }
+                    if (!detailed) {
+                        sysPrompt += "\n[FLASH MODE]: STRICT language mirror — if the user wrote in English, reply in 100% pure English using 'sir' (NEVER use Devanagari 'सर'); if Hindi/Hinglish, reply in refined Devanagari Hindi using 'सर'. Answer accurately in 1 to 3 complete, natural spoken sentences (no markdown asterisks) unless detailed output is requested.";
+                    }
                 }
 
                 java.util.List<String> modelChain = new java.util.ArrayList<>();
@@ -1219,6 +1227,49 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getLocalCallVaultJson() {
             return dbHelper.listCallRecords(50).toString();
+        }
+
+        // ─── Personal On-Device Memory / RAG Bridge (100% local SQLite) ───
+        @JavascriptInterface
+        public long memorySave(String kind, String title, String content, String meta) {
+            try { return memoryStore != null ? memoryStore.save(kind, title, content, meta) : -1L; }
+            catch (Exception e) { return -1L; }
+        }
+
+        @JavascriptInterface
+        public String memoryList(String kind, int limit) {
+            try { return memoryStore != null ? memoryStore.list(kind, limit).toString() : "[]"; }
+            catch (Exception e) { return "[]"; }
+        }
+
+        @JavascriptInterface
+        public String memorySearch(String query, int limit) {
+            try { return memoryStore != null ? memoryStore.search(query, limit).toString() : "[]"; }
+            catch (Exception e) { return "[]"; }
+        }
+
+        @JavascriptInterface
+        public boolean memoryMarkDone(long id, boolean done) {
+            try { return memoryStore != null && memoryStore.markDone(id, done); }
+            catch (Exception e) { return false; }
+        }
+
+        @JavascriptInterface
+        public boolean memoryDelete(long id) {
+            try { return memoryStore != null && memoryStore.delete(id); }
+            catch (Exception e) { return false; }
+        }
+
+        @JavascriptInterface
+        public int memoryCount() {
+            try { return memoryStore != null ? memoryStore.countAll() : 0; }
+            catch (Exception e) { return 0; }
+        }
+
+        @JavascriptInterface
+        public String memoryRagContext(String query, int maxItems) {
+            try { return memoryStore != null ? memoryStore.buildRagContext(query, maxItems) : ""; }
+            catch (Exception e) { return ""; }
         }
 
         @JavascriptInterface

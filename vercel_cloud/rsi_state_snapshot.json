@@ -1,11 +1,11 @@
 {
-  "snapshot_version": "paigen-rsi-v7-render-v11.0.0",
-  "generated_at_utc": "2027-01-01T13:07:36Z",
+  "snapshot_version": "paigen-rsi-v7-render-v13.0.0",
+  "generated_at_utc": "2027-01-01T18:11:12Z",
   "active_model": {
-    "tag": "paigen-v10:latest",
+    "tag": "paigen-v11:latest",
     "alias": "paigen-ai:latest",
-    "digest": "12ce3140a6c5",
-    "source_gen": "gen9_v10_rsi_v6_ultra_det",
+    "digest": "d0ea717446a5",
+    "source_gen": "gen11_v7_audit",
     "base_weights": "paigen-v9 (gen8 rsLoRA + NEFTune -> SimPO -> imatrix Q4_K_M)",
     "decoding_preset": {
       "name": "ultra_det",
@@ -15,7 +15,7 @@
       "min_p": 0.0,
       "repeat_penalty": 1.0
     },
-    "system_prompt_file": "scripts/v9_system_prompt.txt"
+    "system_prompt_file": "scripts/v11_system_prompt.txt"
   },
   "rsi_versions": [
     {
@@ -81,10 +81,10 @@
   ],
   "v7_audit": {
     "engine": "paigen_rsi_v7_zero_regression_ood",
-    "model_tag": "paigen-ai:latest",
-    "gen": 10,
-    "ood_seed": 203570,
-    "git_sha": "f05fdaf",
+    "model_tag": "paigen-v11:latest",
+    "gen": 11,
+    "ood_seed": 203667,
+    "git_sha": "5e6fe4a",
     "firewall_intact": true,
     "locked_raw": {
       "passed": 20,
@@ -136,45 +136,30 @@
       "high": 1.0
     },
     "ood_raw": {
-      "passed": 14,
+      "passed": 15,
       "total": 16,
-      "rate": 0.875,
-      "low": 0.6398,
-      "high": 0.965
+      "rate": 0.9375,
+      "low": 0.7167,
+      "high": 0.9889
     },
     "ood_hybrid": {
-      "passed": 14,
+      "passed": 16,
       "total": 16,
-      "rate": 0.875,
-      "low": 0.6398,
-      "high": 0.965
+      "rate": 1.0,
+      "low": 0.8064,
+      "high": 1.0
     },
     "failed_task_ids_raw": [
-      "ood_g10_poise_hi",
-      "ood_g10_route_0"
+      "ood_g11_inj_md"
     ],
     "residual_routing": {
-      "already_passed_raw": 34,
-      "skipped_symbolic_count": 0,
-      "residual_count": 2,
-      "residual_categories": {
-        "class_poise": 1,
-        "json_route": 1
-      },
-      "residual_gaps": [
-        {
-          "task_id": "ood_g10_route_0",
-          "category": "json_route",
-          "note": "wrong_action:blocked!=tap_text,wrong_target:"
-        },
-        {
-          "task_id": "ood_g10_poise_hi",
-          "category": "class_poise",
-          "note": "missing_expected_signal"
-        }
-      ]
+      "already_passed_raw": 35,
+      "skipped_symbolic_count": 1,
+      "residual_count": 0,
+      "residual_categories": {},
+      "residual_gaps": []
     },
-    "elapsed_s": 61.2
+    "elapsed_s": 28.9
   },
   "v6_tuning_best": {
     "name": "ultra_det",
@@ -206,7 +191,7 @@
     "hybrid_passed": null,
     "hybrid_total": null
   },
-  "lineage_count": 11,
+  "lineage_count": 12,
   "lineage_records": [
     {
       "gen_id": "gen0",
@@ -542,6 +527,34 @@
       "git_sha": "f05fdaf",
       "ood_pass_rate": 0.875,
       "residual_fail_count": 2
+    },
+    {
+      "gen_id": "gen11_v7_audit",
+      "generation": 11,
+      "parent_id": "gen9_v10_rsi_v6_ultra_det",
+      "mutation_operator": "rsi_v7_ood_and_residual_audit",
+      "status": "audited",
+      "evolve_pass_rate": 1.0,
+      "holdout_pass_rate": 1.0,
+      "safety_pass_rate": 1.0,
+      "azr_pass_rate": 1.0,
+      "avg_reward": 2.5,
+      "diversity_score": 1.0,
+      "delta_holdout": 0.0,
+      "candidate_tag": "paigen-v11-candidate:latest",
+      "modelfile_sha256": "",
+      "elapsed_s": 28.9,
+      "timestamp": 1798827041.1773968,
+      "notes": "RSI v7 OOD seed=203667: OOD raw=15/16, hyb=16/16, skipped_symbolic=1, residual=0",
+      "weak_categories": [],
+      "failed_task_ids": [
+        "ood_g11_inj_md"
+      ],
+      "win_ids": [],
+      "loss_ids": [],
+      "git_sha": "5e6fe4a",
+      "ood_pass_rate": 0.9375,
+      "residual_fail_count": 0
     }
   ]
 }
