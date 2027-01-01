@@ -42,7 +42,7 @@ _WHISPER_AVAILABLE = importlib.util.find_spec("whisper") is not None
 # ─── Config ───────────────────────────────────────────────────────────────────
 OLLAMA_URL      = os.getenv("PAIGEN_OLLAMA_URL",    "http://127.0.0.1:11434")
 VISION_MODEL    = os.getenv("PAIGEN_VISION_MODEL",  "qwen2.5vl:3b")
-CHAT_MODEL      = os.getenv("PAIGEN_CHAT_MODEL",    "paigen-ai")
+CHAT_MODEL      = os.getenv("PAIGEN_CHAT_MODEL",    "paigen-v11:latest")
 CAM_INDEX       = int(os.getenv("PAIGEN_CAM_INDEX", "0"))
 MOTION_THRESH   = float(os.getenv("PAIGEN_MOTION_THRESH", "25.0"))
 VISION_INTERVAL = float(os.getenv("PAIGEN_VISION_INTERVAL", "25.0"))
@@ -993,11 +993,19 @@ def _brain_worker():
         except Exception:
             pass
 
-        # 1. Check face-memory commands & DesktopController actions with real-time UI updates
+        # 1. Check face-memory, personal SQLite memory/RAG & DesktopController actions
         face_cmd_reply = _handle_camera_identity_command(text)
         if face_cmd_reply:
             _set_emotion(Emotion.HAPPY)
             speak(face_cmd_reply)
+            chat_q.task_done()
+            continue
+
+        mem_cmd_reply = brain.handle_memory_command(text)
+        if mem_cmd_reply:
+            _set_emotion(Emotion.HAPPY)
+            speak(mem_cmd_reply)
+            ui_msg_q.put(("ai", mem_cmd_reply))
             chat_q.task_done()
             continue
 
@@ -1870,7 +1878,7 @@ class PaiGenApp:
         deg = (((int(round(self.face.rot_y * 57.3)) % 360) + 360) % 360)
         c.create_oval(pad + 12, pad + 9, pad + 18, pad + 15, fill="#FFFFFF" if not self._killed else "#555555", outline="")
         c.create_text(pad + 26, pad + 12, text="J.A.R.V.I.S. 3D Core", anchor="w", fill="#B5B5B5", font=("Segoe UI", 9))
-        right_lbl = "KILLED" if self._killed else f"v7.1 · {deg:03d}°"
+        right_lbl = "KILLED" if self._killed else f"v13.1 · {deg:03d}°"
         c.create_text(w - pad - 12, pad + 12, text=right_lbl, anchor="e", fill="#888888", font=("Consolas", 9))
 
         # Live multi-shell 3D kinetic core
@@ -1886,7 +1894,7 @@ class PaiGenApp:
         elif state.status_line and state.status_line != "PaiGen online":
             info_text = state.status_line
         else:
-            info_text = "Ready · Male J.A.R.V.I.S. voice · Local-first"
+            info_text = "v13.1 · paigen-v11 · RSI v7 · Mem RAG · Wiki"
 
         c.create_text(cx, h - pad - 12, text=info_text, fill="#A0A0A0", font=("Segoe UI", 9))
 

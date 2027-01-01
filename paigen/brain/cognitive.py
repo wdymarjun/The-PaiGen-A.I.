@@ -14,6 +14,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import time
 from datetime import datetime
 from typing import Any, AsyncGenerator, Dict, Generator, List, Optional, Tuple, Union
@@ -200,13 +201,20 @@ class CognitiveBrain:
             except Exception as e:
                 logger.debug(f"Psychology engine profiling skipped: {e}")
 
-        # Retrieve relevant citations from verified local knowledge base + live Wikipedia
+        # Retrieve personal SQLite memory RAG + verified local knowledge base + live Wikipedia
         cited_block = ""
         if user_query:
+            personal_rag = ""
+            try:
+                personal_rag = self.db.build_memory_rag_context(user_query, top_k=5)
+            except Exception:
+                pass
             cited_block = self.retriever.format_cited_context_block(user_query, top_k=2)
             wiki_ctx = self._auto_wikipedia_context(user_query)
             if wiki_ctx:
                 cited_block = f"{cited_block}\n{wiki_ctx}".strip()
+            if personal_rag:
+                cited_block = f"{personal_rag}\n{cited_block}".strip()
             if cited_block:
                 cited_block = (
                     f"\n{cited_block}\n"
@@ -298,33 +306,80 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
 
     @staticmethod
     def _auto_wikipedia_context(user_query: str) -> str:
-        """Automatically fetches concise Wikipedia grounding for informational questions."""
+        """Fast on-demand Wikipedia REST+OpenSearch grounding for explicit encyclopedic queries."""
         q = (user_query or "").strip()
         low = q.lower()
-        if len(q.split()) < 3 or low in ("hi", "hello", "hey", "ok", "thanks", "namaste", "bye"):
+        if len(q.split()) < 2 or low in ("hi", "hello", "hey", "ok", "thanks", "namaste", "bye"):
             return ""
         if any(p in low for p in ("[channel: call]", "lock pc", "mute pc", "open chrome", "kya haal")):
             return ""
-        # Only hit live Wikipedia network when the user explicitly requests encyclopedic lookup
-        # (prevents 1.5s blocking stall on normal fast voice/chat questions!)
-        explicit_wiki_cues = ("wikipedia", "wiki ", "look up ", "history of ", "search wiki")
-        if not any(cue in low for cue in explicit_wiki_cues):
-            return ""
         try:
-            from concurrent.futures import ThreadPoolExecutor
-            from paigen.brain.autolearner import wiki_fetch
+            from paigen.brain.wiki_grounding import fetch_wikipedia_summary, should_fetch_wiki
 
-            pool = ThreadPoolExecutor(max_workers=1)
-            fut = pool.submit(wiki_fetch, q, 2)
-            try:
-                summary = fut.result(timeout=1.5)
-            finally:
-                pool.shutdown(wait=False, cancel_futures=True)
-            if summary and not summary.startswith("Wikipedia lookup error") and not summary.startswith("No topic"):
-                return f"[LIVE WIKIPEDIA CONTEXT]: {summary[:550]}"
+            if not should_fetch_wiki(q):
+                return ""
+            hit = fetch_wikipedia_summary(q, timeout=3.0)
+            if hit and hit.get("summary"):
+                return f"[LIVE WIKIPEDIA CONTEXT — {hit['title']}]: {hit['summary'][:550]}"
         except Exception:
             pass
         return ""
+
+    def handle_memory_command(self, user_input: str) -> Optional[str]:
+        """Handles instant offline personal SQLite memory/RAG commands (parity with Android APK v13)."""
+        raw = (user_input or "").strip()
+        if not raw:
+            return None
+        try:
+            m_save = re.match(r"(?i)^(?:remember(?:\s+that)?|save\s+note|add\s+note|note\s*:)\s+(.+)$", raw)
+            if m_save:
+                body = m_save.group(1).strip()
+                mid = self.db.save_memory("note", body[:64], body)
+                return f"Saved note #{mid} to local memory, sir: {body}"
+            m_task = re.match(r"(?i)^(?:add\s+task|todo|task\s*:|remind\s+me\s+to)\s+(.+)$", raw)
+            if m_task:
+                body = m_task.group(1).strip()
+                mid = self.db.save_memory("task", body[:64], body)
+                return f"Added task #{mid} to local memory, sir: {body}"
+            m_sched = re.match(r"(?i)^(?:add\s+schedule|schedule\s*:)\s+(.+)$", raw)
+            if m_sched:
+                body = m_sched.group(1).strip()
+                mid = self.db.save_memory("schedule", body[:64], body)
+                return f"Saved schedule item #{mid}, sir: {body}"
+            m_done = re.match(r"(?i)^(?:complete|done|finish)\s+task\s+#?(\d+)$", raw)
+            if m_done:
+                mid = int(m_done.group(1))
+                ok = self.db.mark_memory_done(mid, True)
+                return f"Task #{mid} marked complete, sir." if ok else f"No memory found with id #{mid}, sir."
+            m_del = re.match(r"(?i)^(?:forget|delete)\s+(?:memory|note|task)\s+#?(\d+)$", raw)
+            if m_del:
+                mid = int(m_del.group(1))
+                ok = self.db.delete_memory(mid)
+                return f"Removed memory #{mid}, sir." if ok else f"No memory found with id #{mid}, sir."
+            if re.match(r"(?i)^(?:show\s+|list\s+)?my\s+(?:notes|memories)\??$", raw):
+                items = self.db.list_memories("note", limit=8)
+                if not items:
+                    return "You have no saved notes yet, sir."
+                return "Your saved notes, sir:\n" + "\n".join(f"- #{it['id']}: {it['content']}" for it in items)
+            if re.match(r"(?i)^(?:show\s+|list\s+|what\s+are\s+)?my\s+(?:tasks|todos)\??$", raw):
+                items = self.db.list_memories("task", limit=10)
+                if not items:
+                    return "Your task list is clear, sir."
+                return "Your tasks, sir:\n" + "\n".join(
+                    f"- #{it['id']} [{'DONE' if it['done'] else 'OPEN'}]: {it['content']}" for it in items
+                )
+            m_recall = re.match(r"(?i)^(?:what\s+do\s+you\s+remember\s+about|recall\s+memory|search\s+memory)\s+(.+?)\??$", raw)
+            if m_recall:
+                q = m_recall.group(1).strip()
+                hits = self.db.search_memories(q, limit=5)
+                if not hits:
+                    return f"I have no saved memory matching '{q}', sir."
+                return "Here is what I recall from local memory, sir:\n" + "\n".join(
+                    f"- #{it['id']} [{it['kind'].upper()}]: {it['content']}" for it in hits
+                )
+        except Exception:
+            return None
+        return None
 
     def _compile_human_state_block(self, user_input: str, ctx: TelemetryContext) -> str:
         """Builds a compact (<150 tokens) Neuro-Philosophical telemetry block for Ollama."""
@@ -641,13 +696,24 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
         if use_flash:
             self.apply_active_user_overrides(ctx)
             lang_lock = self._build_language_lock(user_input)
+            rag_parts: List[str] = []
+            try:
+                p_rag = self.db.build_memory_rag_context(user_input, top_k=5)
+                if p_rag:
+                    rag_parts.append(p_rag)
+            except Exception:
+                pass
+            wiki_ctx = self._auto_wikipedia_context(user_input)
+            if wiki_ctx:
+                rag_parts.append(wiki_ctx)
+            rag_block = ("\n\n" + "\n".join(rag_parts)) if rag_parts else ""
             system_prompt = (
-                "You are PaiGen AI, Arjun Singh's local assistant with Marvel J.A.R.V.I.S. poise. "
+                "You are PaiGen AI v13.1 (RSI v7 / paigen-v11), Arjun Singh's local assistant with Marvel J.A.R.V.I.S. poise. "
                 "Tone: calm, unhurried, impeccably polite, dry understated wit, zero filler, narrow emotional variance even under urgency. "
-                "English: refined British-butler precision ('Right away, sir.', 'All systems are nominal.', 'May I suggest...'). "
-                "Hindi/Devanagari: formal polished Hindustani with calm authority ('जी सर।', 'तत्काल जांच रहा हूँ, सर।', 'सभी सिस्टम सामान्य हैं।', zero street slang). "
-                "Roman Hinglish: crisp Roman script with 'sir' and exact technical terms. "
-                "Mirror the user's exact language/script. Never invent unseen files, live stats, or private banking/UPI data."
+                "STRICT LANGUAGE MIRROR: if the user wrote in English, reply in 100% pure English using 'sir' (NEVER use Devanagari 'सर' in an English reply). "
+                "If the user wrote in Hindi/Devanagari or Hinglish, reply in refined Devanagari Hindi using 'सर'. "
+                "Never invent unseen files, live stats, or private banking/UPI data."
+                + rag_block
             )
             messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
             for rec in paired_history[-4:]:

@@ -26,8 +26,8 @@ import urllib.request
 
 logger = logging.getLogger("PaiGen.Brain.GeminiProvider")
 
-DEFAULT_GEMINI_MODEL = os.getenv("PAIGEN_GEMINI_MODEL", "gemini-4-hydrogen")
-FAST_GEMINI_MODEL = os.getenv("PAIGEN_GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")
+DEFAULT_GEMINI_MODEL = os.getenv("PAIGEN_GEMINI_MODEL", "gemini-3.5-flash-lite")
+FAST_GEMINI_MODEL = os.getenv("PAIGEN_GEMINI_FAST_MODEL", "gemini-flash-lite-latest")
 GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1/interactions"
 
 _KEY_FILE_PATHS = (

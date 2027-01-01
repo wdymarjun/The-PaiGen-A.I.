@@ -26,16 +26,16 @@ from typing import Any, Callable, Dict, Optional
 
 logger = logging.getLogger("PaiGen.Senses.VoiceEngine")
 
-# Unified J.A.R.V.I.S. Cinema Tone Profile (English + Hindi Dubbed inspired):
-# Measured calm poise (+6% rate), warm medium-low baritone (-5Hz pitch),
-# forward clarity & narrow dynamic range — IDENTICAL voice identity in EN, Hinglish & HI.
-DEFAULT_EN_VOICE = os.getenv("PAIGEN_TTS_VOICE", "en-AU-WilliamMultilingualNeural").strip() or "en-AU-WilliamMultilingualNeural"
-DEFAULT_HI_VOICE = os.getenv("PAIGEN_TTS_HI_VOICE", DEFAULT_EN_VOICE).strip() or DEFAULT_EN_VOICE
-DEFAULT_RATE = os.getenv("PAIGEN_TTS_RATE", "+6%").strip() or "+6%"
-DEFAULT_PITCH = os.getenv("PAIGEN_TTS_PITCH", "-5Hz").strip() or "-5Hz"
+# Unified v13.1 Natural J.A.R.V.I.S. Voice Profile:
+# Crisp fast British male (`en-GB-RyanNeural`) for English & natural male (`hi-IN-MadhurNeural`)
+# for Devanagari Hindi, at clean normal speed (+0%) and natural pitch (+0Hz).
+DEFAULT_EN_VOICE = os.getenv("PAIGEN_TTS_VOICE", "en-GB-RyanNeural").strip() or "en-GB-RyanNeural"
+DEFAULT_HI_VOICE = os.getenv("PAIGEN_TTS_HI_VOICE", "hi-IN-MadhurNeural").strip() or "hi-IN-MadhurNeural"
+DEFAULT_RATE = os.getenv("PAIGEN_TTS_RATE", "+0%").strip() or "+0%"
+DEFAULT_PITCH = os.getenv("PAIGEN_TTS_PITCH", "+0Hz").strip() or "+0Hz"
 DEFAULT_SAPI_RATE = int(os.getenv("PAIGEN_SAPI_RATE", "185") or "185")
 ENABLE_JARVIS_DSP = os.getenv("PAIGEN_JARVIS_DSP", "1") == "1"
-MULTILINGUAL_MALE_FALLBACKS = ("en-US-BrianMultilingualNeural", "en-US-AndrewMultilingualNeural")
+MULTILINGUAL_MALE_FALLBACKS = ("en-US-GuyNeural", "en-IN-PrabhatNeural", "en-US-BrianMultilingualNeural")
 
 # Subtle studio broadcast filter modeled on J.A.R.V.I.S. acoustics:
 # - Clean low rumble cut (85Hz)

@@ -162,6 +162,19 @@ class SQLiteWALStore:
                 );
             """)
 
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS personal_memories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind TEXT NOT NULL DEFAULT 'note',
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    meta TEXT DEFAULT '',
+                    done INTEGER NOT NULL DEFAULT 0,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+
     def add_visual_observation(self, session_id: str, question: str, description: str) -> int:
         """Persist a text description only; camera images are never retained."""
         self.get_or_create_session(session_id)
@@ -591,3 +604,103 @@ class SQLiteWALStore:
         with self._lock, self._connection() as conn:
             cursor = conn.execute("DELETE FROM known_faces WHERE person_id = ?", (pid,))
             return cursor.rowcount > 0
+
+    # ─── Personal On-Device Memory / RAG (parity with Android PersonalMemoryStore) ───
+
+    @staticmethod
+    def _mem_tokens(text: str) -> List[str]:
+        import re as _re
+        stop = {
+            "the", "and", "for", "that", "this", "with", "from", "your", "have",
+            "what", "when", "where", "about", "into", "please", "tell", "show",
+            "my", "me", "is", "are", "was", "were", "can", "you", "do", "does",
+            "remember", "note", "notes", "task", "tasks", "schedule",
+        }
+        toks = _re.findall(r"[a-zA-Z0-9\u0900-\u097F]{2,}", (text or "").lower())
+        return [t for t in toks if t not in stop]
+
+    def save_memory(self, kind: str, title: str, content: str, meta: str = "") -> int:
+        k = (kind or "note").strip().lower()
+        if k not in ("note", "task", "schedule", "file"):
+            k = "note"
+        body = (content or "").strip()
+        if not body:
+            return -1
+        ttl = (title or body[:64]).strip()[:64]
+        with self._lock, self._connection() as conn:
+            cur = conn.execute(
+                "INSERT INTO personal_memories (kind, title, content, meta, done) VALUES (?, ?, ?, ?, 0)",
+                (k, ttl, body[:1200], (meta or "").strip()[:240]),
+            )
+            return int(cur.lastrowid)
+
+    def list_memories(self, kind: str = "all", limit: int = 30) -> List[Dict[str, Any]]:
+        k = (kind or "all").strip().lower()
+        with self._lock, self._connection() as conn:
+            if k == "all":
+                rows = conn.execute(
+                    "SELECT id, kind, title, content, meta, done, created_at, updated_at "
+                    "FROM personal_memories ORDER BY done ASC, id DESC LIMIT ?",
+                    (max(1, int(limit)),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, kind, title, content, meta, done, created_at, updated_at "
+                    "FROM personal_memories WHERE kind = ? ORDER BY done ASC, id DESC LIMIT ?",
+                    (k, max(1, int(limit))),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def search_memories(self, query: str, limit: int = 8) -> List[Dict[str, Any]]:
+        q = (query or "").strip().lower()
+        items = self.list_memories(kind="all", limit=200)
+        if not q or not items:
+            return items[:limit]
+        q_tokens = set(self._mem_tokens(q))
+        scored = []
+        for idx, it in enumerate(items):
+            hay = f"{it['kind']} {it['title']} {it['content']} {it['meta']}".lower()
+            score = 0.0
+            if q in hay:
+                score += 4.0
+            if q_tokens:
+                h_tokens = set(self._mem_tokens(hay))
+                overlap = len(q_tokens & h_tokens)
+                score += overlap * 1.5
+            # Small recency boost so recent context breaks ties naturally
+            score += max(0.0, 0.45 - idx * 0.01)
+            if not it.get("done"):
+                score += 0.2
+            if score >= 1.2:
+                scored.append((score, it))
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return [pair[1] for pair in scored[:max(1, int(limit))]]
+
+    def mark_memory_done(self, mem_id: int, done: bool = True) -> bool:
+        with self._lock, self._connection() as conn:
+            cur = conn.execute(
+                "UPDATE personal_memories SET done = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (1 if done else 0, int(mem_id)),
+            )
+            return cur.rowcount > 0
+
+    def delete_memory(self, mem_id: int) -> bool:
+        with self._lock, self._connection() as conn:
+            cur = conn.execute("DELETE FROM personal_memories WHERE id = ?", (int(mem_id),))
+            return cur.rowcount > 0
+
+    def count_memories(self) -> int:
+        with self._lock, self._connection() as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM personal_memories").fetchone()[0])
+
+    def build_memory_rag_context(self, query: str, top_k: int = 5) -> str:
+        hits = self.search_memories(query, limit=top_k)
+        if not hits:
+            return ""
+        lines = ["[PERSONAL ON-DEVICE MEMORY]:"]
+        for it in hits:
+            tag = it["kind"].upper()
+            state_lbl = " [DONE]" if it.get("done") else ""
+            meta = f" ({it['meta']})" if it.get("meta") else ""
+            lines.append(f"- #{it['id']} [{tag}{state_lbl}]{meta}: {it['content'][:240]}")
+        return "\n".join(lines)
