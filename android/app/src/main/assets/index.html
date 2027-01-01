@@ -3629,9 +3629,11 @@
               }
               const hasHi = /[\u0900-\u097F]/.test(safeReply);
               speakOut(safeReply, hasHi ? 'hi' : 'en', null);
-              addChatMsg('mainChatBox', safeReply, 'ai');
+              const wikiBadge = gRes.wiki_title ? `\n[Wiki: ${gRes.wiki_title}]` : '';
+              addChatMsg('mainChatBox', safeReply + wikiBadge, 'ai');
               const ms = gRes.latency_ms ? `${(gRes.latency_ms / 1000).toFixed(1)}s` : 'fast';
-              document.getElementById('coreStatus').innerText = `v11.1 · ${ms} · ${gRes.model || 'Gemini'} · RSI v7 ON`;
+              const wNote = gRes.wiki_title ? ` · Wiki` : '';
+              document.getElementById('coreStatus').innerText = `v13.1 · ${ms} · ${gRes.model || 'Gemini'}${wNote} · RSI v7 ON`;
               return;
             }
           }
@@ -3649,13 +3651,27 @@
         });
         const data = await res.json();
         const reply = data.reply || data.message || 'Done.';
+        const wikiSrc = data.wiki_source && data.wiki_source.title ? `\n[Wiki: ${data.wiki_source.title}]` : '';
         const hasHi = /[\u0900-\u097F]/.test(reply);
         if (!phoneRes) speakOut(reply, hasHi ? 'hi' : 'en', null);
-        addChatMsg('mainChatBox', (wantBoth ? '[PC] ' : '') + reply, 'ai');
+        addChatMsg('mainChatBox', (wantBoth ? '[PC] ' : '') + reply + wikiSrc, 'ai');
         if (data.job_id) {
           pollJobUntilDone(data.job_id);
         }
       } catch (e) {
+        const qLow = query.toLowerCase();
+        const isWikiQ = qLow.includes('wikipedia') || qLow.includes('wiki ') || qLow.includes('look up ') || qLow.includes('history of ');
+        if (isWikiQ && hasNative && PaiGenNative.fetchWikipediaSummary) {
+          try {
+            const w = JSON.parse(PaiGenNative.fetchWikipediaSummary(query));
+            if (w && w.status === 'success' && w.summary) {
+              const txt = `${w.summary}\n[Wiki: ${w.title}]`;
+              speakOut(w.summary.slice(0, 320), 'en', null);
+              addChatMsg('mainChatBox', txt, 'ai');
+              return;
+            }
+          } catch (_we) {}
+        }
         const msg = wantPcOnly
           ? 'PC appears offline or unreachable — switch Route to Phone Only to run on your phone instead.'
           : 'Render/PC Bridge unreachable — phone commands (open app, YouTube, web search, flashlight, volume) still work offline!';

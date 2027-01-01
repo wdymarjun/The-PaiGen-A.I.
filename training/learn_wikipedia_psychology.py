@@ -33,6 +33,22 @@ WIKI_PSYCH_TOPICS: List[Tuple[str, str, str]] = [
     ("Sleep_deprivation", "Sleep Deprivation & Adenosine Fatigue", "FATIGUED_LOW_ENERGY"),
     ("Active_listening", "Active Listening & De-escalation", "FRUSTRATED_DEFENSIVE"),
     ("Evolutionary_psychology", "Evolutionary Psychology of Human Nature", "CURIOUS_ANALYTICAL"),
+    # Expanded opt-in harvest batch (v13.1 companion growth)
+    ("Theory_of_mind", "Theory of Mind & Mentalizing", "CURIOUS_ANALYTICAL"),
+    ("Affective_neuroscience", "Affective Neuroscience", "CURIOUS_ANALYTICAL"),
+    ("Facial_Action_Coding_System", "Facial Action Coding System (FACS)", "CURIOUS_ANALYTICAL"),
+    ("Microexpression", "Microexpressions & Affective Tells", "CURIOUS_ANALYTICAL"),
+    ("Attachment_theory", "Attachment Theory & Relational Safety", "WARM_TRUSTING"),
+    ("Confirmation_bias", "Confirmation Bias & Motivated Reasoning", "CURIOUS_ANALYTICAL"),
+    ("Dunning–Kruger_effect", "Dunning-Kruger Effect & Calibration", "CURIOUS_ANALYTICAL"),
+    ("Heuristics_in_judgment_and_decision-making", "Heuristics in Judgment & Decision-Making", "CURIOUS_ANALYTICAL"),
+    ("Executive_functions", "Executive Functions & Inhibitory Control", "CALM_NEUTRAL"),
+    ("Intrinsic_motivation", "Intrinsic Motivation", "WARM_TRUSTING"),
+    ("Flow_(psychology)", "Flow State & Deep Focus", "CALM_NEUTRAL"),
+    ("Emotional_regulation", "Emotional Regulation & Reappraisal", "STRESSED_ANXIOUS"),
+    ("Social_proof", "Social Proof & Conformity Pressure", "DECEPTIVE_PUSHY"),
+    ("Cognitive_dissonance", "Cognitive Dissonance", "FRUSTRATED_DEFENSIVE"),
+    ("Self-determination_theory", "Self-Determination Theory", "WARM_TRUSTING"),
 ]
 
 WIKI_OUT_PATH = ROOT / "training" / "paigen_wiki_psychology.jsonl"

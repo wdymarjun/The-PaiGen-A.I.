@@ -25,6 +25,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -543,12 +544,94 @@ def _sanitize_tts_pitch(raw: str) -> str:
     return "+0Hz"
 
 
+_WIKI_CUES = ("wikipedia", "wiki ", "wiki:", "look up ", "search wiki", "history of ", "according to wiki")
+
+
+def _extract_wiki_topic(query: str) -> str:
+    q = (query or "").strip()
+    if not q:
+        return ""
+    for pat in (
+        r"(?i)\b(?:search\s+wikipedia(?:\s+(?:for|about))?|search\s+wiki(?:\s+(?:for|about))?|wikipedia(?:\s+(?:on|for|about))?|wiki\s*:|wiki(?:\s+(?:on|for|about))?|look\s+up|according\s+to\s+wiki(?:pedia)?|tell\s+me\s+about\s+the\s+history\s+of|history\s+of)\s+",
+        r"(?i)\b(?:on|from|via)\s+wikipedia\b",
+        r"(?i)\b(?:what\s+is|who\s+is|who\s+was|explain)\s+",
+    ):
+        q = re.sub(pat, " ", q)
+    q = re.sub(r"[?!.,;:\"'`]+", " ", q)
+    q = re.sub(r"\s+", " ", q).strip()
+    return q[:90]
+
+
+def _should_fetch_wiki(query: str) -> bool:
+    low = (query or "").lower()
+    if not low or "[live camera" in low:
+        return False
+    return any(cue in low for cue in _WIKI_CUES)
+
+
+def _fetch_wikipedia_summary(query: str, timeout: float = 3.5) -> Optional[Dict[str, Any]]:
+    """Bounded, read-only Wikipedia REST summary lookup with opensearch fallback."""
+    t0 = time.time()
+    topic = _extract_wiki_topic(query)
+    if not topic:
+        return None
+    headers = {"User-Agent": "PaiGenAI/13.1 (https://github.com/wdymarjun/The-PaiGen-A.I)"}
+
+    def _rest_summary(title: str) -> Optional[Dict[str, Any]]:
+        slug = urllib.parse.quote(title.replace(" ", "_"), safe="")
+        url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{slug}"
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        extract = str(data.get("extract") or "").strip()
+        if not extract or data.get("type") == "disambiguation":
+            return None
+        page_url = str(((data.get("content_urls") or {}).get("desktop") or {}).get("page") or f"https://en.wikipedia.org/wiki/{slug}")
+        return {
+            "status": "success",
+            "title": str(data.get("title") or title),
+            "summary": extract[:900],
+            "url": page_url,
+            "source": "wikipedia",
+            "latency_ms": int((time.time() - t0) * 1000),
+        }
+
+    try:
+        hit = _rest_summary(topic)
+        if hit:
+            return hit
+    except Exception:
+        pass
+
+    try:
+        os_url = (
+            "https://en.wikipedia.org/w/api.php?action=opensearch&limit=1&namespace=0&format=json&search="
+            + urllib.parse.quote(topic)
+        )
+        req = urllib.request.Request(os_url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            arr = json.loads(resp.read().decode("utf-8"))
+        if isinstance(arr, list) and len(arr) >= 2 and arr[1]:
+            return _rest_summary(str(arr[1][0]))
+    except Exception:
+        pass
+    return None
+
+
 def _cloud_llm_reply(query: str) -> Dict[str, Any]:
     t_start = time.time()
     prof = _ingest_psych_emotion(query, speaker_role="arjun")
     detailed = _wants_detailed_answer(query)
     max_toks = 1200 if detailed else 420
     system_prompt = _build_render_system_prompt(query)
+    wiki_source: Optional[Dict[str, str]] = None
+    if _should_fetch_wiki(query):
+        wiki_hit = _fetch_wikipedia_summary(query, timeout=3.0)
+        if wiki_hit and wiki_hit.get("summary"):
+            wiki_source = {"title": wiki_hit["title"], "url": wiki_hit["url"]}
+            system_prompt += (
+                f"\n[LIVE WIKIPEDIA CONTEXT — {wiki_hit['title']}]: {wiki_hit['summary'][:550]}"
+            )
     if not detailed:
         system_prompt += (
             "\n[FLASH RESPONSE MODE]: STRICT language mirror — if the user wrote in English, reply in 100% pure English "
@@ -621,6 +704,7 @@ def _cloud_llm_reply(query: str) -> Dict[str, Any]:
                                 "latency_ms": int((time.time() - t_start) * 1000),
                                 "rsi_repairs": repairs,
                                 "psychology": prof,
+                                **({"wiki_source": wiki_source} if wiki_source else {}),
                             }
                 except Exception:
                     continue
@@ -1119,6 +1203,18 @@ class handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.end_headers()
             return
+        if path == "/api/wiki":
+            q = ((qs.get("q") or [""])[0]).strip()
+            if not q:
+                self._send_json({"status": "error", "message": "Missing query param ?q="}, status=400)
+                return
+            hit = _fetch_wikipedia_summary(q, timeout=4.0)
+            if not hit:
+                self._send_json({"status": "not_found", "query": q, "message": "No Wikipedia article matched."}, status=404)
+                return
+            self._send_json(hit)
+            return
+
         if path == "/api/app/version":
             body = json.dumps(_get_app_version_manifest(), ensure_ascii=False).encode("utf-8")
             self.send_response(200)
@@ -1191,11 +1287,11 @@ class handler(BaseHTTPRequestHandler):
                 "status": "online",
                 "service": "PaiGen AI Render Parent Hub",
                 "runtime": os.getenv("PAIGEN_RUNTIME", "vercel"),
-                "architecture": "full_paigen_v10_rsi_v7" if core_ok else "relay_v10_rsi_v7",
+                "architecture": "full_paigen_v11_rsi_v7" if core_ok else "relay_v11_rsi_v7",
                 "rsi_version": "v7",
                 "rsi_versions": ["v1", "v2", "v3", "v4", "v5", "v6", "v7"],
-                "active_model": "paigen-v10:latest (12ce3140a6c5)",
-                "apk_version": f"{ver.get('version_name', '11.0.0')} ({ver.get('version_code', 36)})",
+                "active_model": f"{(_get_rsi_summary().get('active_model') or 'paigen-v11:latest')} ({(_get_rsi_summary().get('model_digest') or 'd0ea717446a5')})",
+                "apk_version": f"{ver.get('version_name', '13.1.0')} ({ver.get('version_code', 42)})",
                 "rsi_summary": _get_rsi_summary(),
                 "parent_brain": core_ok,
                 "lazy_core": not _should_eager_init_core(),
@@ -1307,6 +1403,18 @@ class handler(BaseHTTPRequestHandler):
             except Exception as e:
                 emit_log("ERROR", "TTS", f"edge-tts crashed: {e}", {"voice": target_voice})
                 self._send_json({"status": "error", "message": f"edge-tts failed: {e}"}, status=500)
+            return
+
+        if path == "/api/wiki":
+            q = ((qs.get("q") or [""])[0]).strip()
+            if not q:
+                self._send_json({"status": "error", "message": "Missing query param ?q="}, status=400)
+                return
+            hit = _fetch_wikipedia_summary(q, timeout=4.0)
+            if not hit:
+                self._send_json({"status": "not_found", "query": q, "message": "No Wikipedia article matched."}, status=404)
+                return
+            self._send_json(hit)
             return
 
         if path == "/api/app/version":

@@ -776,12 +776,21 @@ public class MainActivity extends Activity {
                 String sysPrompt = (pack != null && pack.has("system_prompt"))
                     ? pack.getString("system_prompt")
                     : "You are PaiGen AI, Arjun Singh's calm, analytical J.A.R.V.I.S. assistant.";
+                JSONObject wikiHit = null;
                 if ("json_step".equals(extraMode)) {
                     sysPrompt += "\nRespond ONLY with ONE raw JSON object: {\"action\":\"...\",\"target\":\"...\",\"text\":\"...\",\"reason\":\"...\"}.";
                 } else {
                     String ragCtx = (memoryStore != null) ? memoryStore.buildRagContext(qTxt, 5) : "";
                     if (!ragCtx.isEmpty()) {
                         sysPrompt += "\n" + ragCtx;
+                    }
+                    if (shouldFetchWiki(qLow)) {
+                        wikiHit = fetchWikiInternal(qTxt);
+                        if (wikiHit != null && wikiHit.has("summary")) {
+                            sysPrompt += "\n[LIVE WIKIPEDIA CONTEXT — "
+                                + wikiHit.optString("title", "Wikipedia") + "]: "
+                                + wikiHit.optString("summary", "").substring(0, Math.min(550, wikiHit.optString("summary", "").length()));
+                        }
                     }
                     if (!detailed) {
                         sysPrompt += "\n[FLASH MODE]: STRICT language mirror — if the user wrote in English, reply in 100% pure English using 'sir' (NEVER use Devanagari 'सर'); if Hindi/Hinglish, reply in refined Devanagari Hindi using 'सर'. Answer accurately in 1 to 3 complete, natural spoken sentences (no markdown asterisks) unless detailed output is requested.";
@@ -864,6 +873,10 @@ public class MainActivity extends Activity {
                         out.put("latency_ms", System.currentTimeMillis() - tStart);
                         out.put("source", "phone_gemini_brain");
                         out.put("reply", text);
+                        if (wikiHit != null && wikiHit.has("title")) {
+                            out.put("wiki_title", wikiHit.optString("title", ""));
+                            out.put("wiki_url", wikiHit.optString("url", ""));
+                        }
                         return out.toString();
                     } catch (Exception me) {
                         lastErr = me.getClass().getSimpleName() + ": " + me.getMessage();
@@ -1227,6 +1240,133 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getLocalCallVaultJson() {
             return dbHelper.listCallRecords(50).toString();
+        }
+
+        private boolean shouldFetchWiki(String qLow) {
+            if (qLow == null || qLow.isEmpty() || qLow.contains("[live camera")) return false;
+            return qLow.contains("wikipedia") || qLow.contains("wiki ") || qLow.contains("wiki:")
+                || qLow.contains("look up ") || qLow.contains("search wiki")
+                || qLow.contains("history of ") || qLow.contains("according to wiki");
+        }
+
+        private String extractWikiTopic(String raw) {
+            if (raw == null) return "";
+            String t = raw.replaceAll("(?i)\\b(search\\s+wikipedia(\\s+(for|about))?|search\\s+wiki(\\s+(for|about))?|wikipedia(\\s+(on|for|about))?|wiki\\s*:|wiki(\\s+(on|for|about))?|look\\s+up|according\\s+to\\s+wiki(pedia)?|tell\\s+me\\s+about\\s+the\\s+history\\s+of|history\\s+of)\\b\\s*", " ");
+            t = t.replaceAll("(?i)\\b(on|from|via)\\s+wikipedia\\b", " ");
+            t = t.replaceAll("(?i)\\b(what\\s+is|who\\s+is|who\\s+was|explain)\\b", " ");
+            t = t.replaceAll("[?!.,;:\"'`]+", " ").replaceAll("\\s+", " ").trim();
+            return t.length() > 90 ? t.substring(0, 90) : t;
+        }
+
+        private JSONObject httpGetJson(String urlStr, int timeoutMs) throws Exception {
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(urlStr).openConnection();
+                c.setRequestMethod("GET");
+                c.setConnectTimeout(timeoutMs);
+                c.setReadTimeout(timeoutMs);
+                c.setRequestProperty("User-Agent", "PaiGenAI/13.1 (https://github.com/wdymarjun/The-PaiGen-A.I)");
+                int code = c.getResponseCode();
+                if (code != 200) return null;
+                InputStream is = c.getInputStream();
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+                is.close();
+                return new JSONObject(bos.toString("UTF-8"));
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }
+
+        private JSONObject fetchWikiInternal(String rawQuery) {
+            String topic = extractWikiTopic(rawQuery);
+            if (topic.isEmpty()) return null;
+            // 1. Try Render Parent Hub /api/wiki first
+            try {
+                SharedPreferences prefs = getSharedPreferences("paigen_prefs", MODE_PRIVATE);
+                String base = prefs.getString("server_url", "https://paigen-ai-cloud.onrender.com");
+                if (base != null && !base.trim().isEmpty()) {
+                    String rUrl = base.replaceAll("/+$", "") + "/api/wiki?q=" + URLEncoder.encode(topic, "UTF-8");
+                    JSONObject r = httpGetJson(rUrl, 3000);
+                    if (r != null && "success".equals(r.optString("status")) && !r.optString("summary", "").isEmpty()) {
+                        return r;
+                    }
+                }
+            } catch (Exception ignored) {}
+            // 2. Direct Wikipedia REST fallback (works even when PC AND Render are offline/sleeping)
+            try {
+                String slug = URLEncoder.encode(topic.replace(" ", "_"), "UTF-8").replace("+", "%20");
+                JSONObject d = httpGetJson("https://en.wikipedia.org/api/rest_v1/page/summary/" + slug, 3500);
+                if (d != null && !"disambiguation".equals(d.optString("type")) && !d.optString("extract", "").isEmpty()) {
+                    String sum = d.optString("extract", "");
+                    JSONObject out = new JSONObject();
+                    out.put("status", "success");
+                    out.put("title", d.optString("title", topic));
+                    out.put("summary", sum.length() > 900 ? sum.substring(0, 900) : sum);
+                    JSONObject cu = d.optJSONObject("content_urls");
+                    JSONObject desk = cu != null ? cu.optJSONObject("desktop") : null;
+                    out.put("url", desk != null ? desk.optString("page", "") : ("https://en.wikipedia.org/wiki/" + slug));
+                    out.put("source", "wikipedia_direct");
+                    return out;
+                }
+            } catch (Exception ignored) {}
+            // 3. OpenSearch title resolution fallback
+            try {
+                JSONArray arr = null;
+                HttpURLConnection c = null;
+                try {
+                    String osUrl = "https://en.wikipedia.org/w/api.php?action=opensearch&limit=1&namespace=0&format=json&search=" + URLEncoder.encode(topic, "UTF-8");
+                    c = (HttpURLConnection) new URL(osUrl).openConnection();
+                    c.setRequestMethod("GET");
+                    c.setConnectTimeout(3000);
+                    c.setReadTimeout(3000);
+                    c.setRequestProperty("User-Agent", "PaiGenAI/13.1 (https://github.com/wdymarjun/The-PaiGen-A.I)");
+                    if (c.getResponseCode() == 200) {
+                        InputStream is = c.getInputStream();
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                        byte[] buf = new byte[2048];
+                        int n;
+                        while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+                        is.close();
+                        arr = new JSONArray(bos.toString("UTF-8"));
+                    }
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+                if (arr != null && arr.length() >= 2 && arr.optJSONArray(1) != null && arr.optJSONArray(1).length() > 0) {
+                    String best = arr.optJSONArray(1).optString(0, "");
+                    if (!best.isEmpty()) {
+                        String slug = URLEncoder.encode(best.replace(" ", "_"), "UTF-8").replace("+", "%20");
+                        JSONObject d = httpGetJson("https://en.wikipedia.org/api/rest_v1/page/summary/" + slug, 3500);
+                        if (d != null && !d.optString("extract", "").isEmpty()) {
+                            String sum = d.optString("extract", "");
+                            JSONObject out = new JSONObject();
+                            out.put("status", "success");
+                            out.put("title", d.optString("title", best));
+                            out.put("summary", sum.length() > 900 ? sum.substring(0, 900) : sum);
+                            JSONObject cu = d.optJSONObject("content_urls");
+                            JSONObject desk = cu != null ? cu.optJSONObject("desktop") : null;
+                            out.put("url", desk != null ? desk.optString("page", "") : ("https://en.wikipedia.org/wiki/" + slug));
+                            out.put("source", "wikipedia_direct");
+                            return out;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+            return null;
+        }
+
+        @JavascriptInterface
+        public String fetchWikipediaSummary(String query) {
+            try {
+                JSONObject hit = fetchWikiInternal(query);
+                if (hit != null) return hit.toString();
+                return new JSONObject().put("status", "not_found").put("message", "No Wikipedia article matched.").toString();
+            } catch (Exception e) {
+                return "{\"status\":\"error\",\"message\":\"" + e.getMessage() + "\"}";
+            }
         }
 
         // ─── Personal On-Device Memory / RAG Bridge (100% local SQLite) ───

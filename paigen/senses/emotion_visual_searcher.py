@@ -66,7 +66,7 @@ class EmotionVisualSearcher:
         params = {
             "action": "query",
             "generator": "search",
-            "gsrsearch": f"human emotion {query}",
+            "gsrsearch": f"{query} filetype:bitmap",
             "gsrnamespace": "6",  # Namespace 6 = File:
             "gsrlimit": str(limit),
             "prop": "imageinfo",
