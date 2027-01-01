@@ -518,9 +518,42 @@ def _build_render_system_prompt(query: str) -> str:
         return kernel
 
 
+def _wants_detailed_answer(query: str) -> bool:
+    low = (query or "").lower()
+    return any(k in low for k in (
+        "detail", "explain deeply", "step by step", "step-by-step", "full code",
+        "write code", "essay", "guide", "research paper", "compare in detail",
+        "all details", "list all", "long answer", "architecture", "derive", "proof",
+    ))
+
+
+def _sanitize_tts_rate(raw: str) -> str:
+    s = (raw or "").strip()
+    if s and (s.endswith("%") and (s[0] in "+-") and s[1:-1].isdigit()):
+        n = int(s[:-1])
+        return f"{max(-35, min(35, n)):+d}%"
+    return "+0%"
+
+
+def _sanitize_tts_pitch(raw: str) -> str:
+    s = (raw or "").strip()
+    if s and s.lower().endswith("hz") and (s[0] in "+-") and s[1:-2].isdigit():
+        n = int(s[:-2])
+        return f"{max(-20, min(20, n)):+d}Hz"
+    return "+0Hz"
+
+
 def _cloud_llm_reply(query: str) -> Dict[str, Any]:
+    t_start = time.time()
     prof = _ingest_psych_emotion(query, speaker_role="arjun")
+    detailed = _wants_detailed_answer(query)
+    max_toks = 1200 if detailed else 420
     system_prompt = _build_render_system_prompt(query)
+    if not detailed:
+        system_prompt += (
+            "\n[FLASH RESPONSE MODE]: Match the user's language (English for English, Devanagari Hindi for Hindi). "
+            "Answer accurately in 1 to 3 complete, natural spoken sentences with zero markdown symbols unless detailed output was explicitly asked."
+        )
 
     # Save user turn to persistent cloud SQLite when core is active
     if PARENT_CORE_OK and _SQLITE_STORE is not None:
@@ -535,30 +568,32 @@ def _cloud_llm_reply(query: str) -> Dict[str, Any]:
         try:
             feed = STORE.get_json("paigen:chat_feed") or []
             recent_turns = []
-            for item in feed[-7:]:
+            for item in feed[-5:]:
                 t = str(item.get("text", "")).strip()
                 r = str(item.get("role", "user")).upper()
                 if t and t != query:
-                    recent_turns.append(f"[{r}]: {t[:800]}")
+                    recent_turns.append(f"[{r}]: {t[:600]}")
             prompt_input = (
                 "\n".join(recent_turns + [f"[USER]: {query}"])
                 if recent_turns
                 else query
             )
-            gemini_model = os.getenv("PAIGEN_GEMINI_MODEL", "gemini-4-hydrogen").strip()
-            fallback_model = os.getenv("PAIGEN_GEMINI_FAST_MODEL", "gemini-3.5-flash-lite").strip()
-            models_to_try = [gemini_model] if gemini_model == fallback_model else [gemini_model, fallback_model]
+            env_primary = os.getenv("PAIGEN_GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+            env_fallback = os.getenv("PAIGEN_GEMINI_FAST_MODEL", "gemini-flash-lite-latest").strip()
+            # Never stall on deprecated 2.5 or unavailable 4-hydrogen
+            if env_primary in ("gemini-2.5-flash", "gemini-2.5-pro", "gemini-4-hydrogen"):
+                env_primary = "gemini-3.5-flash-lite"
+            models_to_try = [env_primary] if env_primary == env_fallback else [env_primary, env_fallback]
+            timeout_s = 18 if detailed else 9
             for m_name in models_to_try:
                 try:
                     payload = {
-                        "model": m_name,
-                        "system_instruction": system_prompt,
-                        "input": prompt_input,
-                        "generation_config": {"temperature": 0.35, "max_output_tokens": 700},
-                        "store": False,
+                        "system_instruction": {"parts": [{"text": system_prompt}]},
+                        "contents": [{"role": "user", "parts": [{"text": prompt_input}]}],
+                        "generationConfig": {"temperature": 0.2, "maxOutputTokens": max_toks},
                     }
                     req = urllib.request.Request(
-                        "https://generativelanguage.googleapis.com/v1/interactions",
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent",
                         data=json.dumps(payload).encode("utf-8"),
                         headers={
                             "Content-Type": "application/json",
@@ -566,28 +601,25 @@ def _cloud_llm_reply(query: str) -> Dict[str, Any]:
                         },
                         method="POST",
                     )
-                    with urllib.request.urlopen(req, timeout=15) as resp:
+                    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
                         data = json.loads(resp.read().decode("utf-8"))
-                        txt = (data.get("output_text") or "").strip()
-                        if not txt:
-                            parts_out = []
-                            for key in ("outputs", "steps"):
-                                for node in (data.get(key) or []):
-                                    if isinstance(node, dict) and node.get("type") == "text" and node.get("text"):
-                                        parts_out.append(node["text"])
-                                    elif isinstance(node, dict):
-                                        for sub_key in ("content", "outputs"):
-                                            for sub in (node.get(sub_key) or []):
-                                                if isinstance(sub, dict) and sub.get("type") == "text" and sub.get("text"):
-                                                    parts_out.append(sub["text"])
-                            txt = "\n".join(parts_out).strip()
+                        cands = data.get("candidates") or []
+                        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+                        txt = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict)).strip()
                         if txt:
                             guarded = _apply_rsi_guard(query, txt, expect_json=False)
                             safe_txt = str(guarded.get("final_reply") or txt)
                             repairs = list(guarded.get("repairs_applied") or [])
                             if PARENT_CORE_OK and _SQLITE_STORE is not None:
                                 _SQLITE_STORE.add_message("render_parent", "assistant", safe_txt)
-                            return {"reply": safe_txt, "engine": "render_gemini", "model": m_name, "rsi_repairs": repairs, "psychology": prof}
+                            return {
+                                "reply": safe_txt,
+                                "engine": "render_gemini",
+                                "model": m_name,
+                                "latency_ms": int((time.time() - t_start) * 1000),
+                                "rsi_repairs": repairs,
+                                "psychology": prof,
+                            }
                 except Exception:
                     continue
         except Exception:
@@ -1179,22 +1211,40 @@ class handler(BaseHTTPRequestHandler):
                 self._send_json({"status": "error", "message": "Missing text"}, status=400)
                 return
             voice_ov = ((qs.get("voice") or [""])[0]).strip().lower()
-            rate_ov = ((qs.get("rate") or [""])[0]).strip() or "+6%"
-            pitch_ov = ((qs.get("pitch") or [""])[0]).strip() or "-5Hz"
-            if voice_ov == "madhur":
+            rate_ov = _sanitize_tts_rate((qs.get("rate") or [""])[0])
+            pitch_ov = _sanitize_tts_pitch((qs.get("pitch") or [""])[0])
+            has_deva = any("\u0900" <= ch <= "\u097F" for ch in text)
+            if voice_ov == "madhur" or has_deva:
                 target_voice = "hi-IN-MadhurNeural"
+                candidates = ["hi-IN-MadhurNeural", "hi-IN-SwaraNeural"]
             else:
-                # Unified J.A.R.V.I.S. multilingual male voice (identical timbre for EN, Hinglish & Hindi!)
-                target_voice = "en-AU-WilliamMultilingualNeural"
+                # Fastest natural British male J.A.R.V.I.S. voice (en-GB-RyanNeural: ~1.1s TTFB vs 16.8s William!)
+                target_voice = "en-GB-RyanNeural"
+                candidates = [
+                    "en-GB-RyanNeural",
+                    "en-US-GuyNeural",
+                    "en-IN-PrabhatNeural",
+                    "en-US-BrianMultilingualNeural",
+                ]
 
+            spoken_text = text[:4000]
             # Byte-bounded LRU cache for repeated phrases/greetings (<2ms, capped at 6 MB)
-            ck = f"{target_voice}|{rate_ov}|{pitch_ov}|{text[:2200]}"
+            ck = f"{target_voice}|{rate_ov}|{pitch_ov}|{spoken_text}"
             with _TTS_CACHE_LOCK:
                 cached_mp3 = _CLOUD_TTS_CACHE.get(ck)
                 if cached_mp3 is not None:
                     _CLOUD_TTS_CACHE.move_to_end(ck)
             if cached_mp3 is not None:
-                self._send_bytes(cached_mp3, "audio/mpeg")
+                self.send_response(200)
+                self._cors_headers()
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Content-Length", str(len(cached_mp3)))
+                self.send_header("X-PaiGen-Voice", target_voice)
+                self.send_header("X-PaiGen-Rate", rate_ov)
+                self.send_header("X-PaiGen-Pitch", pitch_ov)
+                self.send_header("X-PaiGen-Cache", "HIT")
+                self.end_headers()
+                self.wfile.write(cached_mp3)
                 return
 
             headers_sent = False
@@ -1202,13 +1252,12 @@ class handler(BaseHTTPRequestHandler):
                 import asyncio as _aio
                 import edge_tts as _edge_tts
 
-                # Stream MP3 frames immediately via chunked HTTP response (~250-450ms TTFB!)
-                candidates = [target_voice, "en-US-BrianMultilingualNeural", "en-US-AndrewMultilingualNeural"]
+                # Stream MP3 frames immediately via chunked HTTP response (~1.1s TTFB!)
                 full_buf = bytearray()
 
                 async def _stream_edge(v_name: str) -> bool:
                     nonlocal headers_sent
-                    comm = _edge_tts.Communicate(text=text[:2200], voice=v_name, rate=rate_ov, pitch=pitch_ov)
+                    comm = _edge_tts.Communicate(text=spoken_text, voice=v_name, rate=rate_ov, pitch=pitch_ov)
                     got_any = False
                     async for chunk in comm.stream():
                         if chunk.get("type") == "audio" and chunk.get("data"):
@@ -1222,6 +1271,9 @@ class handler(BaseHTTPRequestHandler):
                                 self.send_header("Transfer-Encoding", "chunked")
                                 self.send_header("Cache-Control", "no-store")
                                 self.send_header("X-PaiGen-Voice", v_name)
+                                self.send_header("X-PaiGen-Rate", rate_ov)
+                                self.send_header("X-PaiGen-Pitch", pitch_ov)
+                                self.send_header("X-PaiGen-Cache", "MISS")
                                 self.send_header("Access-Control-Allow-Origin", "*")
                                 self.end_headers()
                                 headers_sent = True
@@ -1232,7 +1284,7 @@ class handler(BaseHTTPRequestHandler):
                 last_err = None
                 for cand in candidates:
                     try:
-                        ok = _aio.run(_aio.wait_for(_stream_edge(cand), timeout=18.0))
+                        ok = _aio.run(_aio.wait_for(_stream_edge(cand), timeout=8.5))
                         if ok:
                             break
                     except Exception as cand_exc:
@@ -1823,6 +1875,9 @@ class handler(BaseHTTPRequestHandler):
                 "reply": cloud_res["reply"],
                 "source": "cloud_server",
                 "engine": cloud_res["engine"],
+                "model": cloud_res.get("model"),
+                "latency_ms": cloud_res.get("latency_ms"),
+                "rsi_repairs": cloud_res.get("rsi_repairs", []),
                 "psychology": cloud_res.get("psychology"),
             })
             return

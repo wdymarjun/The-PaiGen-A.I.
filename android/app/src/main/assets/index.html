@@ -1689,8 +1689,7 @@
           <label class="subtle-note">PaiGen voice output</label>
           <select id="cfgBtOutput" class="txt-input"></select>
           <button class="btn btn-cyan btn-sm" onclick="haptic();testBtSpeak()">Test J.A.R.V.I.S. male voice</button>
-          <div id="voiceInfoLabel" class="subtle-note">Voice: en-AU-WilliamMultilingualNeural (+6%, −5Hz) · Unified
-            J.A.R.V.I.S. EN + HI</div>
+          <div id="voiceInfoLabel" class="subtle-note">Voice: en-GB-RyanNeural / hi-IN-MadhurNeural (normal 1.0×, 0Hz)</div>
         </div>
       </details>
 
@@ -1725,8 +1724,9 @@
             </label>
             <input id="cfgGeminiKey" type="password" class="txt-input" placeholder="Paste Gemini API key (stored privately on phone)">
             <select id="cfgGeminiModel" class="txt-input">
-              <option value="gemini-2.5-flash">gemini-2.5-flash (Fastest)</option>
-              <option value="gemini-2.5-pro">gemini-2.5-pro (Deep Reasoning)</option>
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fastest ~1.3s)</option>
+              <option value="gemini-flash-lite-latest">gemini-flash-lite-latest (Backup Flash)</option>
+              <option value="gemini-3.5-flash">gemini-3.5-flash (Deep Reasoning)</option>
             </select>
             <div class="grid-2">
               <button class="btn btn-cyan btn-sm" onclick="haptic();saveGeminiBrainConfig()">Save Brain Key</button>
@@ -2205,7 +2205,9 @@
         const mEl = document.getElementById('cfgGeminiModel');
         const kEl = document.getElementById('cfgGeminiKey');
         if (pEl) pEl.checked = g.phone_brain_primary !== false;
-        if (mEl && g.model) mEl.value = g.model;
+        if (mEl && g.model) {
+          mEl.value = (g.model.startsWith('gemini-2.5') || g.model === 'gemini-4-hydrogen') ? 'gemini-3.5-flash-lite' : g.model;
+        }
         if (kEl) kEl.placeholder = g.has_key ? `Key saved (${g.key_masked}) — paste to replace` : 'Paste Gemini API key (stored privately on phone)';
         if (badge) {
           badge.innerText = b.loaded
@@ -2218,7 +2220,7 @@
     function saveGeminiBrainConfig() {
       if (!hasNative || !PaiGenNative.saveGeminiConfig) { alert('Native phone bridge unavailable.'); return; }
       const k = (document.getElementById('cfgGeminiKey').value || '').trim();
-      const m = document.getElementById('cfgGeminiModel').value || 'gemini-2.5-flash';
+      const m = document.getElementById('cfgGeminiModel').value || 'gemini-3.5-flash-lite';
       const primary = document.getElementById('cfgGeminiPrimary').checked;
       PaiGenNative.saveGeminiConfig(k, m, primary);
       document.getElementById('cfgGeminiKey').value = '';
@@ -2486,8 +2488,8 @@
         speechSynthesis.cancel();
         const u = new SpeechSynthesisUtterance(text);
         u.lang = targetLang === 'hi' ? 'hi-IN' : 'en-GB';
-        u.rate = 1.22;
-        u.pitch = 0.92;
+        u.rate = 1.0;
+        u.pitch = 1.0;
         const mv = pickJarvisMaleBrowserVoice(targetLang);
         if (mv) u.voice = mv;
         u.onstart = () => { isSpeaking = true; };
@@ -2511,73 +2513,94 @@
       isSpeaking = false;
     }
 
-    // Split text so chunk #1 is super short (~40-75 chars) -> voice starts IMMEDIATELY!
+    // Split strictly on full sentence boundaries so prosody is natural & zero clauses are dropped!
     function splitSpeechClauses(clean) {
       const txt = String(clean || '').replace(/\s+/g, ' ').trim();
       if (!txt) return [];
+      const sentences = txt.split(/(?<=[.!?।])\s+/).map(s => s.trim()).filter(Boolean);
       const out = [];
-      let rest = txt;
-      while (rest.length) {
-        const limit = out.length === 0 ? 70 : 165;
-        if (rest.length <= limit) { out.push(rest); break; }
-        let cut = -1;
-        const win = rest.slice(0, limit);
-        const re = out.length === 0 ? /[.!?।,;:—]\s/g : /[.!?।]\s/g;
-        let m;
-        while ((m = re.exec(win)) !== null) {
-          if (m.index + 1 >= (out.length === 0 ? 16 : 28)) cut = m.index + 1;
+      let buf = '';
+      for (const s of sentences) {
+        if (!buf) {
+          buf = s;
+        } else if (buf.length + 1 + s.length <= 280) {
+          buf += ' ' + s;
+        } else {
+          out.push(buf);
+          buf = s;
         }
-        if (cut < 0) {
-          const sp = win.lastIndexOf(' ');
-          cut = sp > 16 ? sp : limit;
-        }
-        out.push(rest.slice(0, cut).trim());
-        rest = rest.slice(cut).trim();
       }
-      return out.filter(Boolean);
+      if (buf) out.push(buf);
+      return out;
     }
 
     function speakOut(text, lang, b64Audio) {
       if (!text) return;
       stopSpeechQueue();
       const gen = _ttsStreamGen;
-      const clean = String(text).replace(/```[\s\S]*?```/g, '').replace(/[*#_`~>]+/g, ' ').replace(/https?:\/\/\S+/g, '').trim();
+      const clean = String(text)
+        .replace(/```[\s\S]*?```/g, ' Code block shown on screen. ')
+        .replace(/[*#_`~>]+/g, ' ')
+        .replace(/https?:\/\/\S+/g, ' link ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!clean) return;
       const hasDeva = /[\u0900-\u097F]/.test(clean);
-      const targetLang = (lang === 'hi' && hasDeva) ? 'hi' : (PREF_LANG === 'hi' && hasDeva ? 'hi' : 'en');
-      // Always use unified J.A.R.V.I.S. multilingual male voice for EN, Hinglish & Hindi!
-      const vParam = 'jarvis';
+      const targetLang = (hasDeva || lang === 'hi') ? 'hi' : 'en';
+      // Fast natural neural voice: en-GB-RyanNeural (8.6x faster!) or hi-IN-MadhurNeural at normal 1.0x / 0Hz
+      const vParam = hasDeva ? 'madhur' : 'jarvis';
+      const voiceLabel = hasDeva
+        ? 'Voice: hi-IN-MadhurNeural (normal 1.0×, 0Hz)'
+        : 'Voice: en-GB-RyanNeural (normal 1.0×, 0Hz)';
 
-      // Full-sentence pipelined streaming queue (zero premature cutoff / zero truncation!)
-      if (clean && SERVER_URL && SERVER_URL.startsWith('http')) {
-        const chunks = splitSpeechClauses(clean.slice(0, 2200));
+      // Full-sentence cloud TTS with strict 6.5s timeout -> instant seamless native TTS fallback (NEVER silent!)
+      if (SERVER_URL && SERVER_URL.startsWith('http')) {
+        const chunks = splitSpeechClauses(clean.slice(0, 3800));
         if (chunks.length) {
           const prefetched = new Map();
-          const prefetchIdx = (i) => {
+          const fetchChunk = (i) => {
             if (i >= chunks.length || prefetched.has(i)) return;
-            const url = SERVER_URL.replace(/\/$/, '') + '/api/audio/tts?voice=' + vParam + '&text=' + encodeURIComponent(chunks[i]);
-            const p = fetch(url).then(r => {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 6500);
+            const url = SERVER_URL.replace(/\/$/, '')
+              + '/api/audio/tts?voice=' + vParam
+              + '&rate=%2B0%25&pitch=%2B0Hz&text=' + encodeURIComponent(chunks[i]);
+            const p = fetch(url, { signal: ctrl.signal }).then(r => {
+              clearTimeout(timer);
               if (!r.ok) throw new Error('HTTP ' + r.status);
               return r.blob();
-            }).then(b => URL.createObjectURL(b));
+            }).then(b => {
+              if (!b || b.size < 256) throw new Error('empty_audio');
+              return URL.createObjectURL(b);
+            }).catch(err => {
+              clearTimeout(timer);
+              throw err;
+            });
             prefetched.set(i, p);
           };
 
           const playIdx = async (i) => {
             if (gen !== _ttsStreamGen || i >= chunks.length) { isSpeaking = false; return; }
-            prefetchIdx(i);
-            prefetchIdx(i + 1);
+            fetchChunk(i);
+            fetchChunk(i + 1);
             try {
               const objUrl = await prefetched.get(i);
               if (gen !== _ttsStreamGen) { URL.revokeObjectURL(objUrl); return; }
               const a = new Audio(objUrl);
               _activeTtsAudio = a;
+              a.playbackRate = 1.0;
               a.onplay = () => {
                 isSpeaking = true;
                 const lbl = document.getElementById('voiceInfoLabel');
-                if (lbl) lbl.innerText = 'Voice: en-AU-WilliamMultilingualNeural (+6%, −5Hz) · Unified J.A.R.V.I.S. EN + HI';
+                if (lbl) lbl.innerText = voiceLabel;
               };
               a.onended = () => { URL.revokeObjectURL(objUrl); playIdx(i + 1); };
-              a.onerror = () => { URL.revokeObjectURL(objUrl); playIdx(i + 1); };
+              a.onerror = () => {
+                URL.revokeObjectURL(objUrl);
+                if (gen !== _ttsStreamGen) return;
+                // Guarantee full remaining sentence is spoken — never silently skip!
+                speakNativeOrBrowser(chunks.slice(i).join(' '), targetLang);
+              };
               await a.play();
             } catch (e) {
               if (gen !== _ttsStreamGen) return;
@@ -2593,7 +2616,7 @@
         PaiGenNative.playAudioBase64(b64Audio);
         return;
       }
-      speakNativeOrBrowser(clean || text, targetLang);
+      speakNativeOrBrowser(clean, targetLang);
     }
 
     function listenMainQuery() {
@@ -3164,7 +3187,8 @@
               const hasHi = /[\u0900-\u097F]/.test(safeReply);
               speakOut(safeReply, hasHi ? 'hi' : 'en', null);
               addChatMsg('mainChatBox', safeReply, 'ai');
-              document.getElementById('coreStatus').innerText = `v11.0 · On-Phone ${gRes.model || 'Gemini'} · RSI v7 Guard ON`;
+              const ms = gRes.latency_ms ? `${(gRes.latency_ms / 1000).toFixed(1)}s` : 'fast';
+              document.getElementById('coreStatus').innerText = `v11.1 · ${ms} · ${gRes.model || 'Gemini'} · RSI v7 ON`;
               return;
             }
           }

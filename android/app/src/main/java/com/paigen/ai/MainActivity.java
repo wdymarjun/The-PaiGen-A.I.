@@ -188,12 +188,14 @@ public class MainActivity extends Activity {
 
     private String selectedTtsVoiceName = "default-male-en";
     private boolean selectedTtsIsMaleMatch = false;
+    private final java.util.concurrent.atomic.AtomicInteger ttsUtteranceGen = new java.util.concurrent.atomic.AtomicInteger(0);
+    private volatile String lastUtteranceId = "";
 
     private void applyJarvisMaleVoice(Locale preferredLocale) {
         if (tts == null) return;
         try {
             tts.setLanguage(preferredLocale);
-            tts.setSpeechRate(1.22f); // Crisp, fast, fluent J.A.R.V.I.S. cadence
+            tts.setSpeechRate(1.0f); // Natural normal speaking speed
 
             boolean foundMale = false;
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
@@ -260,10 +262,33 @@ public class MainActivity extends Activity {
                     }
                 }
             }
-            // If Android device only had a female/unknown voice downloaded, deepen pitch noticeably
-            tts.setPitch(foundMale ? 0.92f : 0.78f);
+            // Normal, clear pitch — avoid robotic pitch-down distortion
+            tts.setPitch(1.0f);
         } catch (Exception ignored) {
         }
+    }
+
+    private java.util.List<String> splitFullSentences(String text) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String clean = (text == null ? "" : text).replaceAll("\\s+", " ").trim();
+        if (clean.isEmpty()) return out;
+        String[] parts = clean.split("(?<=[.!?।])\\s+");
+        StringBuilder buf = new StringBuilder();
+        for (String p : parts) {
+            String s = p.trim();
+            if (s.isEmpty()) continue;
+            if (buf.length() == 0) {
+                buf.append(s);
+            } else if (buf.length() + 1 + s.length() <= 320) {
+                buf.append(' ').append(s);
+            } else {
+                out.add(buf.toString());
+                buf.setLength(0);
+                buf.append(s);
+            }
+        }
+        if (buf.length() > 0) out.add(buf.toString());
+        return out;
     }
 
     private void initTts() {
@@ -278,11 +303,15 @@ public class MainActivity extends Activity {
                     }
                     @Override
                     public void onDone(String utteranceId) {
-                        notifySpeaking(false);
+                        if (utteranceId != null && utteranceId.equals(lastUtteranceId)) {
+                            notifySpeaking(false);
+                        }
                     }
                     @Override
                     public void onError(String utteranceId) {
-                        notifySpeaking(false);
+                        if (utteranceId != null && utteranceId.equals(lastUtteranceId)) {
+                            notifySpeaking(false);
+                        }
                     }
                 });
             }
@@ -716,11 +745,24 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String askLocalGemini(String query, String extraMode) {
+            long tStart = System.currentTimeMillis();
             SharedPreferences prefs = getSharedPreferences("paigen_prefs", MODE_PRIVATE);
             String apiKey = prefs.getString("gemini_api_key", "");
-            String model = prefs.getString("gemini_model", "gemini-2.5-flash");
+            String savedModel = prefs.getString("gemini_model", "gemini-3.5-flash-lite");
+            // Auto-migrate deprecated Gemini 2.5 models (404 after Dec 1, 2026)
+            if (savedModel == null || savedModel.trim().isEmpty()
+                    || savedModel.startsWith("gemini-2.5") || "gemini-4-hydrogen".equals(savedModel)) {
+                savedModel = "gemini-3.5-flash-lite";
+                prefs.edit().putString("gemini_model", savedModel).apply();
+            }
+            String qTxt = query == null ? "" : query;
+            String qLow = qTxt.toLowerCase(Locale.ROOT);
+            boolean detailed = qLow.contains("detail") || qLow.contains("explain deeply")
+                || qLow.contains("step by step") || qLow.contains("full code")
+                || qLow.contains("write code") || qLow.contains("essay")
+                || qLow.contains("guide") || qLow.contains("long answer")
+                || qLow.contains("list all") || qLow.contains("architecture");
             JSONObject out = new JSONObject();
-            HttpURLConnection conn = null;
             try {
                 if (apiKey == null || apiKey.trim().isEmpty()) {
                     out.put("ok", false);
@@ -734,72 +776,97 @@ public class MainActivity extends Activity {
                     : "You are PaiGen AI, Arjun Singh's calm, analytical J.A.R.V.I.S. assistant.";
                 if ("json_step".equals(extraMode)) {
                     sysPrompt += "\nRespond ONLY with ONE raw JSON object: {\"action\":\"...\",\"target\":\"...\",\"text\":\"...\",\"reason\":\"...\"}.";
+                } else if (!detailed) {
+                    sysPrompt += "\n[FLASH MODE]: Match the user's language (English for English, Devanagari Hindi for Hindi). Answer accurately in 1 to 3 complete, natural spoken sentences (no markdown asterisks) unless detailed output is requested.";
                 }
-                String safeModel = URLEncoder.encode(model.trim(), "UTF-8");
-                URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + safeModel + ":generateContent");
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(30000);
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-                conn.setRequestProperty("x-goog-api-key", apiKey.trim());
 
-                JSONObject sysInst = new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sysPrompt)));
-                JSONArray contents = new JSONArray().put(
-                    new JSONObject()
-                        .put("role", "user")
-                        .put("parts", new JSONArray().put(new JSONObject().put("text", query == null ? "" : query)))
-                );
-                JSONObject genCfg = new JSONObject()
-                    .put("temperature", "json_step".equals(extraMode) ? 0.0 : 0.05)
-                    .put("topK", "json_step".equals(extraMode) ? 1 : 16)
-                    .put("maxOutputTokens", "json_step".equals(extraMode) ? 260 : 640);
-                JSONObject body = new JSONObject()
-                    .put("system_instruction", sysInst)
-                    .put("contents", contents)
-                    .put("generationConfig", genCfg);
+                java.util.List<String> modelChain = new java.util.ArrayList<>();
+                modelChain.add(savedModel.trim());
+                if (!modelChain.contains("gemini-3.5-flash-lite")) modelChain.add("gemini-3.5-flash-lite");
+                if (!modelChain.contains("gemini-flash-lite-latest")) modelChain.add("gemini-flash-lite-latest");
 
-                byte[] bytes = body.toString().getBytes("UTF-8");
-                conn.getOutputStream().write(bytes);
-                conn.getOutputStream().flush();
+                int lastCode = 0;
+                String lastErr = "";
+                for (String tryModel : modelChain) {
+                    HttpURLConnection conn = null;
+                    try {
+                        String safeModel = URLEncoder.encode(tryModel, "UTF-8");
+                        URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + safeModel + ":generateContent");
+                        conn = (HttpURLConnection) url.openConnection();
+                        conn.setRequestMethod("POST");
+                        conn.setConnectTimeout(5000);
+                        conn.setReadTimeout(detailed ? 20000 : 9000);
+                        conn.setDoOutput(true);
+                        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                        conn.setRequestProperty("x-goog-api-key", apiKey.trim());
 
-                int code = conn.getResponseCode();
-                InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                if (is != null) {
-                    byte[] buf = new byte[4096];
-                    int n;
-                    while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
-                    is.close();
-                }
-                String raw = bos.toString("UTF-8");
-                if (code >= 400) {
-                    out.put("ok", false);
-                    out.put("error", "http_" + code);
-                    out.put("reply", "Gemini API returned HTTP " + code + ". Check your API key or model selection.");
-                    return out.toString();
-                }
-                JSONObject resp = new JSONObject(raw);
-                JSONArray cands = resp.optJSONArray("candidates");
-                String text = "";
-                if (cands != null && cands.length() > 0) {
-                    JSONObject content = cands.getJSONObject(0).optJSONObject("content");
-                    JSONArray parts = content != null ? content.optJSONArray("parts") : null;
-                    if (parts != null && parts.length() > 0) {
-                        text = parts.getJSONObject(0).optString("text", "").trim();
+                        JSONObject sysInst = new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sysPrompt)));
+                        JSONArray contents = new JSONArray().put(
+                            new JSONObject()
+                                .put("role", "user")
+                                .put("parts", new JSONArray().put(new JSONObject().put("text", qTxt)))
+                        );
+                        JSONObject genCfg = new JSONObject()
+                            .put("temperature", "json_step".equals(extraMode) ? 0.0 : 0.2)
+                            .put("topK", "json_step".equals(extraMode) ? 1 : 16)
+                            .put("maxOutputTokens", "json_step".equals(extraMode) ? 260 : (detailed ? 1400 : 480));
+                        JSONObject body = new JSONObject()
+                            .put("system_instruction", sysInst)
+                            .put("contents", contents)
+                            .put("generationConfig", genCfg);
+
+                        byte[] bytes = body.toString().getBytes("UTF-8");
+                        conn.getOutputStream().write(bytes);
+                        conn.getOutputStream().flush();
+
+                        int code = conn.getResponseCode();
+                        lastCode = code;
+                        InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                        if (is != null) {
+                            byte[] buf = new byte[4096];
+                            int n;
+                            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+                            is.close();
+                        }
+                        String raw = bos.toString("UTF-8");
+                        if (code >= 400) {
+                            lastErr = "http_" + code;
+                            continue;
+                        }
+                        JSONObject resp = new JSONObject(raw);
+                        JSONArray cands = resp.optJSONArray("candidates");
+                        StringBuilder textSb = new StringBuilder();
+                        if (cands != null && cands.length() > 0) {
+                            JSONObject content = cands.getJSONObject(0).optJSONObject("content");
+                            JSONArray parts = content != null ? content.optJSONArray("parts") : null;
+                            if (parts != null) {
+                                for (int i = 0; i < parts.length(); i++) {
+                                    textSb.append(parts.getJSONObject(i).optString("text", ""));
+                                }
+                            }
+                        }
+                        String text = textSb.toString().trim();
+                        if (text.isEmpty()) {
+                            lastErr = "empty_response";
+                            continue;
+                        }
+                        out.put("ok", true);
+                        out.put("model", tryModel);
+                        out.put("latency_ms", System.currentTimeMillis() - tStart);
+                        out.put("source", "phone_gemini_brain");
+                        out.put("reply", text);
+                        return out.toString();
+                    } catch (Exception me) {
+                        lastErr = me.getClass().getSimpleName() + ": " + me.getMessage();
+                    } finally {
+                        if (conn != null) conn.disconnect();
                     }
                 }
-                if (text.isEmpty()) {
-                    out.put("ok", false);
-                    out.put("error", "empty_response");
-                    out.put("reply", "Gemini returned an empty response.");
-                    return out.toString();
-                }
-                out.put("ok", true);
-                out.put("model", model);
-                out.put("source", "phone_gemini_brain");
-                out.put("reply", text);
+                out.put("ok", false);
+                out.put("error", lastErr.isEmpty() ? ("http_" + lastCode) : lastErr);
+                out.put("latency_ms", System.currentTimeMillis() - tStart);
+                out.put("reply", "Gemini request failed (" + (lastCode > 0 ? "HTTP " + lastCode : lastErr) + "). Falling back to Render cloud.");
                 return out.toString();
             } catch (Exception e) {
                 try {
@@ -808,8 +875,6 @@ public class MainActivity extends Activity {
                     out.put("reply", "On-phone Gemini call failed: " + e.getMessage());
                 } catch (Exception ignored) {}
                 return out.toString();
-            } finally {
-                if (conn != null) conn.disconnect();
             }
         }
 
@@ -1074,14 +1139,24 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void speakNative(String text, String lang) {
-            if (!ttsReady || text == null || text.isEmpty()) return;
+            if (!ttsReady || text == null || text.trim().isEmpty()) return;
             Locale loc = "hi".equalsIgnoreCase(lang) ? new Locale("hi", "IN") : Locale.UK;
             applyJarvisMaleVoice(loc);
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "paigen_" + System.currentTimeMillis());
+            java.util.List<String> sentences = splitFullSentences(text);
+            if (sentences.isEmpty()) return;
+            int gen = ttsUtteranceGen.incrementAndGet();
+            for (int i = 0; i < sentences.size(); i++) {
+                String uid = "paigen_" + gen + "_" + i;
+                if (i == sentences.size() - 1) lastUtteranceId = uid;
+                int mode = (i == 0) ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
+                tts.speak(sentences.get(i), mode, null, uid);
+            }
         }
 
         @JavascriptInterface
         public void stopNativeTts() {
+            ttsUtteranceGen.incrementAndGet();
+            lastUtteranceId = "";
             if (tts != null) {
                 try { tts.stop(); } catch (Exception ignored) {}
             }
@@ -1090,7 +1165,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String getTtsVoiceInfo() {
-            return selectedTtsVoiceName + " (male_match=" + selectedTtsIsMaleMatch + ", rate=1.22, pitch=" + (selectedTtsIsMaleMatch ? "0.92" : "0.78") + ")";
+            return selectedTtsVoiceName + " (male_match=" + selectedTtsIsMaleMatch + ", rate=1.0, pitch=1.0)";
         }
 
         @JavascriptInterface
