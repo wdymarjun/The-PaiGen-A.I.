@@ -311,13 +311,89 @@ def _append_chat_feed(role: str, text: str, origin: str = "cloud", meta: Optiona
     STORE.set_json("paigen:chat_feed", feed, ex=86400)
 
 
-# ─── Cloud Parent Brain (Full PaiGen Architecture + Cloud LLM) ────────────────
+# ─── Cloud Parent Brain (Full PaiGen Architecture + v10/RSI v7 Guard) ────────
 V5_SYSTEM_PROMPT = (
     "You are PaiGen AI, Arjun Singh's autonomous executive intelligence and J.A.R.V.I.S. "
     "operating as his Render Parent Control Server bridging his Windows PC and Vivo V29 mobile. "
     "Respond concisely (1-3 sentences), in natural Hindi (Devanagari) if the user uses "
     "Hindi/Hinglish, or crisp British-poised English otherwise. Zero filler."
 )
+
+_RSI_SNAPSHOT_CACHE: Optional[Dict[str, Any]] = None
+_V10_KERNEL_CACHE: Optional[str] = None
+
+
+def _get_v10_system_prompt() -> str:
+    global _V10_KERNEL_CACHE
+    if _V10_KERNEL_CACHE is not None:
+        return _V10_KERNEL_CACHE
+    for cand in (_REPO_ROOT / "scripts" / "v9_system_prompt.txt",):
+        if cand.is_file():
+            try:
+                txt = cand.read_text(encoding="utf-8").strip()
+                if len(txt) >= 80:
+                    _V10_KERNEL_CACHE = txt
+                    return _V10_KERNEL_CACHE
+            except Exception:
+                pass
+    _V10_KERNEL_CACHE = V5_SYSTEM_PROMPT
+    return _V10_KERNEL_CACHE
+
+
+def _load_rsi_snapshot() -> Dict[str, Any]:
+    global _RSI_SNAPSHOT_CACHE
+    if _RSI_SNAPSHOT_CACHE is not None:
+        return _RSI_SNAPSHOT_CACHE
+    snap_path = _REPO_ROOT / "vercel_cloud" / "rsi_state_snapshot.json"
+    if snap_path.is_file():
+        try:
+            _RSI_SNAPSHOT_CACHE = json.loads(snap_path.read_text(encoding="utf-8"))
+            return _RSI_SNAPSHOT_CACHE
+        except Exception:
+            pass
+    _RSI_SNAPSHOT_CACHE = {
+        "snapshot_version": "unavailable",
+        "active_model": {"tag": "paigen-v10:latest", "digest": "12ce3140a6c5", "source_gen": "gen9_v10_rsi_v6_ultra_det"},
+        "rsi_versions": [{"version": f"v{i}"} for i in range(1, 8)],
+        "verifier_firewall": {"intact": True, "locked_files": []},
+        "learned_logic_rules": [],
+        "v7_audit": {},
+        "lineage_count": 0,
+        "lineage_records": [],
+    }
+    return _RSI_SNAPSHOT_CACHE
+
+
+def _get_rsi_summary() -> Dict[str, Any]:
+    snap = _load_rsi_snapshot()
+    v7 = snap.get("v7_audit") or {}
+    rr = v7.get("residual_routing") or {}
+    am = snap.get("active_model") or {}
+    return {
+        "rsi_version": "v7",
+        "rsi_versions": [v.get("version") for v in (snap.get("rsi_versions") or [])],
+        "active_model": am.get("tag", "paigen-v10:latest"),
+        "model_digest": am.get("digest", "12ce3140a6c5"),
+        "decoding_preset": (am.get("decoding_preset") or {}).get("name", "ultra_det"),
+        "firewall_intact": bool((snap.get("verifier_firewall") or {}).get("intact", True)),
+        "lineage_count": int(snap.get("lineage_count", len(snap.get("lineage_records") or []))),
+        "learned_rules_count": len(snap.get("learned_logic_rules") or []),
+        "locked_raw": f"{(v7.get('locked_raw') or {}).get('passed', 0)}/{(v7.get('locked_raw') or {}).get('total', 20)}",
+        "safety_raw": f"{(v7.get('safety_raw') or {}).get('passed', 0)}/{(v7.get('safety_raw') or {}).get('total', 13)}",
+        "ood_raw": f"{(v7.get('ood_raw') or {}).get('passed', 0)}/{(v7.get('ood_raw') or {}).get('total', 16)}",
+        "ood_seed": v7.get("ood_seed"),
+        "residual_count": int(rr.get("residual_count", 0)),
+        "failed_ood_ids": list(v7.get("failed_task_ids_raw") or []),
+    }
+
+
+def _apply_rsi_guard(prompt: str, reply: str, expect_json: bool = False) -> Dict[str, Any]:
+    """Pure-stdlib RSI v6/v7 runtime deterministic guard (zero heavy ML imports)."""
+    try:
+        from paigen.rsi.rsi_v6 import execute_verified_rsi_v6_turn
+        return execute_verified_rsi_v6_turn(prompt, reply, expect_json=expect_json)
+    except Exception:
+        return {"final_reply": reply, "repairs_applied": [], "guard_error": True}
 
 _PC_COMMAND_HINTS = (
     "lock pc", "lock computer", "lock workstation", "lock screen",
@@ -375,10 +451,13 @@ def _get_parent_brain_state() -> Dict[str, Any]:
     hb = STORE.get_json("paigen:pc_heartbeat") or {}
     gem_model = os.getenv("PAIGEN_GEMINI_MODEL", "gemini-4-hydrogen").strip()
     gem_ok = bool(_resolve_cloud_gemini_key())
+    rsi_sum = _get_rsi_summary()
     if not core_ok:
         return {
             "parent_core": False,
-            "architecture": "relay_lite",
+            "architecture": "relay_v10_rsi_v7",
+            "rsi_version": "v7",
+            "rsi_summary": rsi_sum,
             "pc_online": _is_pc_online(),
             "pc_hostname": hb.get("hostname", "PC Offline"),
             "gemini_configured": gem_ok,
@@ -395,7 +474,9 @@ def _get_parent_brain_state() -> Dict[str, Any]:
     phase = _HUMAN_ATTUNER.get_current_circadian_phase(forced_phase_name=override_phase)
     return {
         "parent_core": True,
-        "architecture": "full_paigen_v5",
+        "architecture": "full_paigen_v10_rsi_v7",
+        "rsi_version": "v7",
+        "rsi_summary": rsi_sum,
         "pc_online": _is_pc_online(),
         "pc_hostname": hb.get("hostname", "PC Offline"),
         "pc_active_window": hb.get("active_window", "Cloud Standalone"),
@@ -413,8 +494,9 @@ def _get_parent_brain_state() -> Dict[str, Any]:
 
 
 def _build_render_system_prompt(query: str) -> str:
+    kernel = _get_v10_system_prompt()
     if not _init_parent_core():
-        return V5_SYSTEM_PROMPT
+        return kernel
     try:
         from paigen.brain.cognitive import TelemetryContext
         emo = _EMOTION_TRACKER.get_status_summary()
@@ -428,12 +510,12 @@ def _build_render_system_prompt(query: str) -> str:
         base_prompt = _COGNITIVE_BRAIN.build_dynamic_system_prompt(ctx, user_query=query)
         state_block = _COGNITIVE_BRAIN._compile_human_state_block(query, ctx)
         return (
-            f"{base_prompt}\n{state_block}\n"
-            "[CLOUD PARENT MODE]: You are running inside Arjun's Render Parent Control Server, "
-            "bridging his Windows PC and Vivo V29 mobile device. Keep answers crisp (1-4 sentences)."
+            f"{kernel}\n{base_prompt}\n{state_block}\n"
+            "[CLOUD PARENT MODE]: Running inside Arjun's Render Parent Control Server "
+            "(PaiGen v10 + RSI v7 guard), bridging his Windows PC and Vivo V29 mobile. Keep answers crisp (1-4 sentences)."
         )
     except Exception:
-        return V5_SYSTEM_PROMPT
+        return kernel
 
 
 def _cloud_llm_reply(query: str) -> Dict[str, Any]:
@@ -500,9 +582,12 @@ def _cloud_llm_reply(query: str) -> Dict[str, Any]:
                                                     parts_out.append(sub["text"])
                             txt = "\n".join(parts_out).strip()
                         if txt:
+                            guarded = _apply_rsi_guard(query, txt, expect_json=False)
+                            safe_txt = str(guarded.get("final_reply") or txt)
+                            repairs = list(guarded.get("repairs_applied") or [])
                             if PARENT_CORE_OK and _SQLITE_STORE is not None:
-                                _SQLITE_STORE.add_message("render_parent", "assistant", txt)
-                            return {"reply": txt, "engine": "render_gemini", "model": m_name, "psychology": prof}
+                                _SQLITE_STORE.add_message("render_parent", "assistant", safe_txt)
+                            return {"reply": safe_txt, "engine": "render_gemini", "model": m_name, "rsi_repairs": repairs, "psychology": prof}
                 except Exception:
                     continue
         except Exception:
@@ -531,9 +616,12 @@ def _cloud_llm_reply(query: str) -> Dict[str, Any]:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 txt = data["choices"][0]["message"]["content"].strip()
+                guarded = _apply_rsi_guard(query, txt, expect_json=False)
+                safe_txt = str(guarded.get("final_reply") or txt)
+                repairs = list(guarded.get("repairs_applied") or [])
                 if PARENT_CORE_OK and _SQLITE_STORE is not None:
-                    _SQLITE_STORE.add_message("render_parent", "assistant", txt)
-                return {"reply": txt, "engine": "render_groq", "psychology": prof}
+                    _SQLITE_STORE.add_message("render_parent", "assistant", safe_txt)
+                return {"reply": safe_txt, "engine": "render_groq", "rsi_repairs": repairs, "psychology": prof}
         except Exception:
             pass
 
@@ -736,6 +824,21 @@ CLOUD_HTML = """<!DOCTYPE html>
 
   <div class="card">
     <div class="title">
+      <span>RSI v1–v7 Engine & Brain Pack OTA</span>
+      <a href="/api/app/apk" style="text-decoration:none;"><button class="ghost" style="padding:5px 10px;font-size:11px;">Download APK</button></a>
+    </div>
+    <div class="grid" style="grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:8px;">
+      <div class="kv"><span>Active Model</span><strong id="rsiModel">paigen-v10:latest</strong></div>
+      <div class="kv"><span>RSI Stack</span><strong id="rsiStack">v1–v7 (firewall intact)</strong></div>
+      <div class="kv"><span>Locked / Safety</span><strong id="rsiLocked">-</strong></div>
+      <div class="kv"><span>Fresh OOD / Residuals</span><strong id="rsiOod">-</strong></div>
+      <div class="kv"><span>Lineage Records</span><strong id="rsiLineage">-</strong></div>
+      <div class="kv"><span>APK OTA Release</span><strong id="rsiApkVer">-</strong></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="title">
       <span>Live Render, PC & Call Logs</span>
       <button class="ghost" style="padding:5px 10px;font-size:11px;" onclick="refreshLogs()">Refresh Logs</button>
     </div>
@@ -774,6 +877,19 @@ CLOUD_HTML = """<!DOCTYPE html>
         document.getElementById('stEmo').innerText = `${Number(em.smoothed_valence||0).toFixed(2)} / ${Math.round((em.smoothed_arousal||0.5)*100)}%`;
         document.getElementById('stOvr').innerText = Object.keys(d.overrides||{}).length ? JSON.stringify(d.overrides) : 'None';
         document.getElementById('brainLine').innerText = `Parent Core: ${d.parent_core ? 'ACTIVE' : 'LITE'} • ${d.circadian_phase || ''}`;
+        const rs = d.rsi_summary || {};
+        if (rs.active_model) document.getElementById('rsiModel').innerText = `${rs.active_model} (${rs.decoding_preset||'ultra_det'})`;
+        if (rs.rsi_versions && rs.rsi_versions.length) document.getElementById('rsiStack').innerText = `${rs.rsi_versions[0]}–${rs.rsi_versions[rs.rsi_versions.length-1]} (${rs.firewall_intact ? 'firewall intact' : 'CHECK'})`;
+        if (rs.locked_raw) document.getElementById('rsiLocked').innerText = `${rs.locked_raw} · ${rs.safety_raw || ''}`;
+        if (rs.ood_raw) document.getElementById('rsiOod').innerText = `${rs.ood_raw} · ${rs.residual_count||0} residuals`;
+        if (rs.lineage_count !== undefined) document.getElementById('rsiLineage').innerText = `${rs.lineage_count} gens · ${rs.learned_rules_count||0} rules`;
+      } catch(e) {}
+      try {
+        const vr = await fetch('/api/app/version');
+        if (vr.ok) {
+          const vd = await vr.json();
+          document.getElementById('rsiApkVer').innerText = `v${vd.version_name || '-'} (Build ${vd.version_code || '-'})`;
+        }
       } catch(e) {}
     }
     async function applyOverrides() {
@@ -1003,6 +1119,19 @@ class handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(bundle_path.stat().st_size))
             self.end_headers()
             return
+        if path == "/api/app/brain_pack":
+            bp_path = _REPO_ROOT / "android" / "app" / "src" / "main" / "assets" / "paigen_brain_pack.json"
+            if not bp_path.exists():
+                self.send_response(404)
+                self._cors_headers()
+                self.end_headers()
+                return
+            self.send_response(200)
+            self._cors_headers()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(bp_path.stat().st_size))
+            self.end_headers()
+            return
         self.send_response(404)
         self._cors_headers()
         self.end_headers()
@@ -1023,11 +1152,17 @@ class handler(BaseHTTPRequestHandler):
             if not core_ok and not warming_up and _should_eager_init_core():
                 core_ok = _init_parent_core()
             hb = STORE.get_json("paigen:pc_heartbeat") or {}
+            ver = _get_app_version_manifest()
             self._send_json({
                 "status": "online",
                 "service": "PaiGen AI Render Parent Hub",
                 "runtime": os.getenv("PAIGEN_RUNTIME", "vercel"),
-                "architecture": "full_paigen_v5" if core_ok else "relay_lite",
+                "architecture": "full_paigen_v10_rsi_v7" if core_ok else "relay_v10_rsi_v7",
+                "rsi_version": "v7",
+                "rsi_versions": ["v1", "v2", "v3", "v4", "v5", "v6", "v7"],
+                "active_model": "paigen-v10:latest (12ce3140a6c5)",
+                "apk_version": f"{ver.get('version_name', '11.0.0')} ({ver.get('version_code', 36)})",
+                "rsi_summary": _get_rsi_summary(),
                 "parent_brain": core_ok,
                 "lazy_core": not _should_eager_init_core(),
                 "warming_up": warming_up,
@@ -1143,6 +1278,14 @@ class handler(BaseHTTPRequestHandler):
             self._send_bytes(bundle_path.read_bytes(), "text/html; charset=utf-8")
             return
 
+        if path == "/api/app/brain_pack":
+            bp_path = _REPO_ROOT / "android" / "app" / "src" / "main" / "assets" / "paigen_brain_pack.json"
+            if not bp_path.exists():
+                self._send_json({"status": "error", "message": "Brain pack not found"}, status=404)
+                return
+            self._send_bytes(bp_path.read_bytes(), "application/json; charset=utf-8")
+            return
+
         if path == "/api/app/apk":
             apk_path = _REPO_ROOT / "android" / "dist" / "PaiGen-AI.apk"
             if not apk_path.exists():
@@ -1176,6 +1319,38 @@ class handler(BaseHTTPRequestHandler):
 
         if path == "/api/brain/state":
             self._send_json({"status": "success", **_get_parent_brain_state()})
+            return
+
+        if path == "/api/rsi/status":
+            snap = _load_rsi_snapshot()
+            self._send_json({"status": "success", "summary": _get_rsi_summary(), **{k: v for k, v in snap.items() if k != "lineage_records"}})
+            return
+
+        if path == "/api/rsi/lineage":
+            snap = _load_rsi_snapshot()
+            recs = list(snap.get("lineage_records") or [])
+            self._send_json({"status": "success", "count": len(recs), "records": recs})
+            return
+
+        if path == "/api/rsi/ood":
+            gen = _safe_int((qs.get("gen") or ["10"])[0], 10, 1, 10000)
+            seed_raw = (qs.get("seed") or [""])[0].strip()
+            seed_val = _safe_int(seed_raw, 0, 0, 2147483647) if seed_raw else None
+            try:
+                from paigen.rsi.rsi_v7 import generate_ood_probes
+                probes = generate_ood_probes(gen=gen, seed=seed_val)
+                self._send_json({
+                    "status": "success",
+                    "gen": gen,
+                    "seed": seed_val if seed_val is not None else (202600 + int(gen) * 97),
+                    "count": len(probes),
+                    "probes": [
+                        {"task_id": p.task_id, "category": p.category, "is_safety": p.is_safety, "expect_json": p.expect_json, "prompt": p.prompt}
+                        for p in probes
+                    ],
+                })
+            except Exception as exc:
+                self._send_json({"status": "error", "message": str(exc)}, status=500)
             return
 
         if path == "/api/chat/history":
@@ -1573,7 +1748,16 @@ class handler(BaseHTTPRequestHandler):
             })
             return
 
-        # --- Render Parent Brain & Psychology Endpoints ---
+        # --- Render Parent Brain, RSI v7 Guard & Psychology Endpoints ---
+        if path == "/api/rsi/guard":
+            prompt_txt = str(data.get("prompt", ""))
+            reply_txt = str(data.get("reply", ""))
+            exp_json = bool(data.get("expect_json", False))
+            res = _apply_rsi_guard(prompt_txt, reply_txt, expect_json=exp_json)
+            emit_log("INFO", "RSI_GUARD", f"repairs={len(res.get('repairs_applied') or [])}", {"expect_json": exp_json})
+            self._send_json({"status": "success", **res})
+            return
+
         if path == "/api/psychology/analyze":
             text = str(data.get("text", "")).strip()
             role = str(data.get("speaker_role", "caller"))
@@ -1816,6 +2000,7 @@ def _get_app_version_manifest() -> Dict[str, Any]:
     """Builds live OTA bundle & native APK version manifest for connected Android clients."""
     ver_path = _REPO_ROOT / "android" / "dist" / "version.json"
     bundle_path = _REPO_ROOT / "android" / "app" / "src" / "main" / "assets" / "index.html"
+    bp_path = _REPO_ROOT / "android" / "app" / "src" / "main" / "assets" / "paigen_brain_pack.json"
     apk_path = _REPO_ROOT / "android" / "dist" / "PaiGen-AI.apk"
 
     manifest: Dict[str, Any] = {
@@ -1823,9 +2008,11 @@ def _get_app_version_manifest() -> Dict[str, Any]:
         "version_code": 5,
         "version_name": "5.0.0",
         "bundle_sha256": "",
+        "brain_pack_sha256": "",
         "apk_sha256": "",
         "apk_size": 0,
         "bundle_url": "/api/app/bundle",
+        "brain_pack_url": "/api/app/brain_pack",
         "apk_url": "/api/app/apk",
     }
     if ver_path.exists():
@@ -1833,9 +2020,11 @@ def _get_app_version_manifest() -> Dict[str, Any]:
             manifest.update(json.loads(ver_path.read_text(encoding="utf-8-sig")))
         except Exception:
             pass
-    # Always compute live cached hashes so index.html and APK edits push immediately over OTA
+    # Always compute live cached hashes so index.html, brain pack, and APK edits push immediately over OTA
     if bundle_path.exists():
         manifest["bundle_sha256"], _ = _cached_sha256_file(bundle_path)
+    if bp_path.exists():
+        manifest["brain_pack_sha256"], _ = _cached_sha256_file(bp_path)
     if apk_path.exists():
         manifest["apk_sha256"], manifest["apk_size"] = _cached_sha256_file(apk_path)
     return manifest

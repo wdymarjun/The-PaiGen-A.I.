@@ -12,8 +12,10 @@ services:
       paths:
         - vercel_cloud/**
         - paigen/**
+        - scripts/v9_system_prompt.txt
         - android/dist/**
         - android/app/src/main/assets/index.html
+        - android/app/src/main/assets/paigen_brain_pack.json
       ignoredPaths:
         - "**/*.md"
     envVars:

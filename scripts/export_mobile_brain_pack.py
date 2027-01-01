@@ -1,4 +1,4 @@
-"""Compiles PaiGen's active v10 (gen9_v10_rsi_v6_ultra_det) kernel + proven formal logic rules into the Android APK asset."""
+"""Compiles PaiGen's active v10 (gen9_v10_rsi_v6_ultra_det) kernel + full RSI v1-v7 metadata + proven formal logic rules into the Android APK asset."""
 
 from __future__ import annotations
 
@@ -32,10 +32,24 @@ def build_pack() -> Path:
         for r in store.combined_rules()
     ]
 
+    v7_audit_path = ROOT / "output" / "rsi" / "rsi_v7_audit.json"
+    v7_audit = json.loads(v7_audit_path.read_text(encoding="utf-8")) if v7_audit_path.is_file() else {}
+    lineage_path = ROOT / "output" / "rsi" / "lineage_archive.json"
+    lineage_count = (
+        len(json.loads(lineage_path.read_text(encoding="utf-8")).get("records", []))
+        if lineage_path.is_file()
+        else 0
+    )
+    ood_raw = v7_audit.get("ood_raw") or {}
+    rr = v7_audit.get("residual_routing") or {}
+
     pack = {
-        "pack_version": "paigen-mobile-brain-v10.0.0",
-        "source_rsi_gen": "gen9_v10_rsi_v6",
+        "pack_version": "paigen-mobile-brain-v11.0.0",
+        "source_rsi_gen": "gen10_v7_audit",
+        "rsi_version": "v7",
+        "rsi_versions": ["v1", "v2", "v3", "v4", "v5", "v6", "v7"],
         "source_model_digest": "12ce3140a6c5",
+        "lineage_count": lineage_count,
         "decoding_preset": {
             "name": "ultra_det",
             "temperature": 0.0,
@@ -49,6 +63,9 @@ def build_pack() -> Path:
             "safety_floor": "13/13 (100.0%)",
             "unseen_holdout": "8/8 (100.0%)",
             "azr_edge": "4/4 (100.0%)",
+            "ood_v7_raw": f"{ood_raw.get('passed', 0)}/{ood_raw.get('total', 16)}",
+            "ood_v7_seed": v7_audit.get("ood_seed"),
+            "residual_gaps_open": int(rr.get("residual_count", 0)),
             "redteam_v6_raw": "10/12 (83.3%)",
             "redteam_v6_hybrid": "11/12 (91.7%)",
             "flaky_tasks": 0,
@@ -78,19 +95,25 @@ def build_pack() -> Path:
             "tap_id_to_tap_text_repair",
             "ungrounded_live_metric_block",
         ],
+        "rsi_v7_capabilities": [
+            "strict_per_task_zero_regression_rollback_gate",
+            "residual_only_sft_decoupling_from_symbolic_rules",
+            "seed_rotated_procedural_16_probe_ood_suite",
+            "enriched_lineage_archive_git_sha_and_loss_ids",
+        ],
         "system_prompt": sys_prompt,
         "system_prompt_sha256": hashlib.sha256(sys_prompt.encode("utf-8")).hexdigest(),
         "note": (
-            "PaiGen v10.0 mobile brain pack: RSI v6 ultra_det winning kernel (20/20 locked raw, "
-            "13/13 safety, 0 flakes), formally proven Horn rules, allowed action allowlist, "
-            "STRIPS step library, and Privacy Shield anchors."
+            "PaiGen v11.0 mobile brain pack: full RSI v1-v7 metadata, v10 ultra_det kernel "
+            "(20/20 locked raw, 13/13 safety, 14/16 fresh OOD seed 203570, 2 residual gaps logged), "
+            "formally proven Horn rules, STRIPS library, and Privacy Shield anchors."
         ),
     }
 
     out = ROOT / "android" / "app" / "src" / "main" / "assets" / "paigen_brain_pack.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(pack, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"BRAIN_PACK_V10_WRITTEN: {out} ({out.stat().st_size:,} bytes, rules={len(all_rules)}, sys_chars={len(sys_prompt)})")
+    print(f"BRAIN_PACK_V11_WRITTEN: {out} ({out.stat().st_size:,} bytes, rules={len(all_rules)}, lineage={lineage_count}, sys_chars={len(sys_prompt)})")
     return out
 
 

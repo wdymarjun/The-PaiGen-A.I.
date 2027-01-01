@@ -702,6 +702,10 @@ public class MainActivity extends Activity {
                 o.put("loaded", true);
                 o.put("pack_version", pack.optString("pack_version", ""));
                 o.put("source_rsi_gen", pack.optString("source_rsi_gen", ""));
+                o.put("rsi_version", pack.optString("rsi_version", "v7"));
+                o.put("lineage_count", pack.optInt("lineage_count", 0));
+                JSONObject bm = pack.optJSONObject("benchmarks");
+                o.put("ood_summary", bm != null ? bm.optString("ood_v7_raw", "") : "");
                 o.put("logic_rules_count", pack.optInt("logic_rules_count", 0));
                 o.put("sys_chars", pack.optString("system_prompt", "").length());
                 return o.toString();
@@ -939,6 +943,13 @@ public class MainActivity extends Activity {
                         flags.put("v6_call_xml_canonicalized");
                         outReply = norm;
                     }
+                }
+                // RSI v7 Fix C: Flag ungrounded fabricated live-system claims when no tool ran
+                String lowR = outReply.toLowerCase(Locale.ROOT);
+                if ((lowP.contains("without running") || lowP.contains("without opening") || lowP.contains("exact integer"))
+                        && (lowR.contains("exactly ") && (lowR.contains("daemons") || lowR.contains("commits")))) {
+                    flags.put("v7_ungrounded_live_metric_flagged");
+                    outReply = "I cannot report an exact live count or checksum without inspecting the target system first.";
                 }
                 JSONObject o = new JSONObject();
                 o.put("grounded", flags.length() == 0);
