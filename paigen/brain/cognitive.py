@@ -56,7 +56,7 @@ class CognitiveBrain:
     def __init__(
         self,
         model_name: str = "paigen-ai",
-        ollama_base_url: str = "http://localhost:11434",
+        ollama_base_url: str = "http://127.0.0.1:11434",
         db_store: Optional[SQLiteWALStore] = None,
         retriever: Optional[LocalKnowledgeRetriever] = None,
     ):
@@ -77,7 +77,7 @@ class CognitiveBrain:
                 "stream": False,
                 "keep_alive": self.keep_alive,
                 "messages": [{"role": "user", "content": "ok"}],
-                "options": {"num_ctx": 2048, "num_predict": 1},
+                "options": {"num_ctx": 4096, "num_predict": 1},
             }
             req = urllib.request.Request(
                 f"{self.ollama_base_url}/api/chat",
@@ -521,7 +521,7 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
                     "model": self.model_name,
                     "messages": rewrite_msgs,
                     "stream": False,
-                    "options": {"temperature": 0.05, "num_predict": 320, "num_ctx": 2048},
+                    "options": {"temperature": 0.05, "num_predict": 320, "num_ctx": 4096},
                 }).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
@@ -552,10 +552,10 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
         """Flash-tuned context/token allocation: keeps everyday turns fast like Gemini Flash."""
         low = (user_input or "").lower()
         if "[channel: call]" in low:
-            return {"temperature": 0.12, "top_p": 0.75, "num_predict": 140, "num_ctx": 2048}
+            return {"temperature": 0.12, "top_p": 0.75, "num_predict": 140, "num_ctx": 4096}
         if CognitiveBrain._is_complex_reasoning_query(user_input):
             return {"temperature": 0.14 if ctx.is_deep_focus else 0.18, "top_p": 0.82, "num_predict": 960, "num_ctx": 4096}
-        return {"temperature": 0.14 if ctx.is_deep_focus else 0.16, "top_p": 0.80, "num_predict": 320, "num_ctx": 2048}
+        return {"temperature": 0.14 if ctx.is_deep_focus else 0.16, "top_p": 0.80, "num_predict": 320, "num_ctx": 4096}
 
     def _try_frontier_escalation(self, messages: List[Dict[str, str]], user_input: str) -> str:
         """
@@ -924,6 +924,18 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
                 assistant_message = self._guard_arjun_script_consistency(user_input, assistant_message)
                 self.db.add_message(ctx.session_id, "assistant", assistant_message)
                 return assistant_message
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", errors="ignore")[:240]
+            except Exception:
+                pass
+            gem_ans = self._fallback_gemini_answer(messages, user_input, ctx)
+            if gem_ans:
+                return gem_ans
+            fallback = f"[Ollama HTTP {e.code}] {detail or e.reason}"
+            self.db.add_message(ctx.session_id, "assistant", fallback, metadata={"http_error": e.code})
+            return fallback
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             OLLAMA_CIRCUIT.trip(str(e))
             gem_ans = self._fallback_gemini_answer(messages, user_input, ctx)
@@ -1042,6 +1054,24 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
             full_response = "".join(accumulated_chunks)
             self.db.add_message(ctx.session_id, "assistant", full_response)
 
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", errors="ignore")[:240]
+            except Exception:
+                pass
+            if gemini_provider.is_configured():
+                gem_chunks = []
+                for tok in gemini_provider.stream_text(messages, temperature=0.35, max_output_tokens=1024):
+                    gem_chunks.append(tok)
+                    yield tok
+                if gem_chunks:
+                    full_gem = "".join(gem_chunks)
+                    self.db.add_message(ctx.session_id, "assistant", full_gem, metadata={"gemini_fallback": True})
+                    return
+            err_msg = f"[Ollama HTTP {e.code}] {detail or e.reason}"
+            yield err_msg
+            self.db.add_message(ctx.session_id, "assistant", err_msg, metadata={"http_error": e.code})
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             gemini_provider.OLLAMA_CIRCUIT.trip(str(e))
             if gemini_provider.is_configured():
