@@ -843,8 +843,7 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
 
         messages = self._prepare_messages(user_input, ctx)
 
-        # Autonomous Research & Tool Engine Integration (AutoLearner)
-        # Skip web/wiki search hijack when prompt carries live Camera/Screen perception or asks about physical surroundings
+        # Real-time Internet Router (Arjun policy): weather/temperature/live clock/news/scores/prices -> Gemini API + Google Search grounding
         low_in = user_input.lower()
         is_live_perception = (
             "[live camera" in low_in
@@ -852,6 +851,15 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
             or "[live camera & mic" in low_in
             or any(v in low_in for v in ("in my hand", "on my screen", "look at me", "my face", "behind me", "looking at"))
         )
+        from paigen.brain import gemini_provider as _gp
+        if not is_live_perception and _gp.needs_realtime_internet(user_input) and _gp.is_realtime_allowed():
+            rt_ans = _gp.generate_realtime_text(messages)
+            if rt_ans:
+                self.db.add_message(ctx.session_id, "assistant", rt_ans, metadata={"provider": "gemini_realtime_grounded"})
+                return rt_ans
+
+        # Autonomous Research & Tool Engine Integration (AutoLearner)
+        # Skip web/wiki search hijack when prompt carries live Camera/Screen perception or asks about physical surroundings
         research_keywords = ("search ", "wiki ", "wikipedia", "look up", "latest ")
         if not is_live_perception and any(w in low_in for w in research_keywords):
             try:
@@ -977,8 +985,7 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
 
         messages = self._prepare_messages(user_input, ctx)
 
-        # Autonomous Research & Tool Engine Integration (AutoLearner)
-        # Skip web/wiki search hijack when prompt carries live Camera/Screen perception or asks about physical surroundings
+        # Real-time Internet Router (Arjun policy): weather/temperature/live clock/news/scores/prices -> Gemini API + Google Search grounding
         low_in = user_input.lower()
         is_live_perception = (
             "[live camera" in low_in
@@ -986,6 +993,16 @@ STRICT INVARIANT: You run 100% locally on localhost. Zero cloud calls."""
             or "[live camera & mic" in low_in
             or any(v in low_in for v in ("in my hand", "on my screen", "look at me", "my face", "behind me", "looking at"))
         )
+        from paigen.brain import gemini_provider as _gp
+        if not is_live_perception and _gp.needs_realtime_internet(user_input) and _gp.is_realtime_allowed():
+            rt_ans = _gp.generate_realtime_text(messages)
+            if rt_ans:
+                self.db.add_message(ctx.session_id, "assistant", rt_ans, metadata={"provider": "gemini_realtime_grounded"})
+                yield rt_ans
+                return
+
+        # Autonomous Research & Tool Engine Integration (AutoLearner)
+        # Skip web/wiki search hijack when prompt carries live Camera/Screen perception or asks about physical surroundings
         research_keywords = ("search ", "wiki ", "wikipedia", "look up", "latest ")
         if not is_live_perception and any(w in low_in for w in research_keywords):
             try:

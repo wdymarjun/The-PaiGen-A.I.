@@ -886,7 +886,12 @@ public class MainActivity extends Activity {
                                 + wikiHit.optString("summary", "").substring(0, Math.min(550, wikiHit.optString("summary", "").length()));
                         }
                     }
-                    if (!detailed) {
+                    if ("realtime".equals(extraMode)) {
+                        String liveClock = new java.text.SimpleDateFormat("EEEE, dd MMMM yyyy, hh:mm:ss a z", Locale.ENGLISH).format(new java.util.Date());
+                        sysPrompt += "\n[LIVE LOCAL CLOCK]: " + liveClock
+                            + "\nUse Google Search for real-time facts (weather, temperature, news, scores, prices, world time). "
+                            + "Answer accurately and concisely in 1 to 3 complete spoken sentences (no markdown asterisks), mirroring the user's language (English with 'sir'; Hindi/Hinglish in Devanagari with 'सर').";
+                    } else if (!detailed) {
                         sysPrompt += "\n[FLASH MODE]: STRICT language mirror — if the user wrote in English, reply in 100% pure English using 'sir' (NEVER use Devanagari 'सर'); if Hindi/Hinglish, reply in refined Devanagari Hindi using 'सर'. Answer accurately in 1 to 3 complete, natural spoken sentences (no markdown asterisks) unless detailed output is requested.";
                     }
                 }
@@ -898,7 +903,11 @@ public class MainActivity extends Activity {
 
                 int lastCode = 0;
                 String lastErr = "";
+                boolean isClockOnly = "realtime".equals(extraMode) && (qLow.contains("current time") || qLow.contains("what time") || qLow.contains("what's the time") || qLow.contains("time right now") || qLow.contains("date today") || qLow.contains("kitne baje"));
+                boolean[] toolTries = ("realtime".equals(extraMode) && !isClockOnly) ? new boolean[]{true, false} : new boolean[]{false};
+                outerModelLoop:
                 for (String tryModel : modelChain) {
+                    for (boolean useTools : toolTries) {
                     HttpURLConnection conn = null;
                     try {
                         String safeModel = URLEncoder.encode(tryModel, "UTF-8");
@@ -906,7 +915,7 @@ public class MainActivity extends Activity {
                         conn = (HttpURLConnection) url.openConnection();
                         conn.setRequestMethod("POST");
                         conn.setConnectTimeout(5000);
-                        conn.setReadTimeout(detailed ? 20000 : 9000);
+                        conn.setReadTimeout(useTools ? 5000 : (detailed ? 20000 : 9000));
                         conn.setDoOutput(true);
                         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
                         conn.setRequestProperty("x-goog-api-key", apiKey.trim());
@@ -925,6 +934,9 @@ public class MainActivity extends Activity {
                             .put("system_instruction", sysInst)
                             .put("contents", contents)
                             .put("generationConfig", genCfg);
+                        if (useTools) {
+                            body.put("tools", new JSONArray().put(new JSONObject().put("google_search", new JSONObject())));
+                        }
 
                         byte[] bytes = body.toString().getBytes("UTF-8");
                         conn.getOutputStream().write(bytes);
@@ -976,6 +988,7 @@ public class MainActivity extends Activity {
                         lastErr = me.getClass().getSimpleName() + ": " + me.getMessage();
                     } finally {
                         if (conn != null) conn.disconnect();
+                    }
                     }
                 }
                 out.put("ok", false);

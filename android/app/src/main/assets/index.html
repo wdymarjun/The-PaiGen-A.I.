@@ -3531,26 +3531,33 @@
         if (recoveryHint) plannerPayload.recovery_hint = recoveryHint;
         let step;
         try {
-          let localGeminiUsed = false;
-          if (hasNative && PaiGenNative.getGeminiConfigJson && PaiGenNative.askLocalGemini) {
+          // Arjun Routing Policy: try local PC/Ollama (paigen-hover-v13) FIRST; fall back to Gemini API only if unreachable
+          let serverOk = false;
+          try {
+            const ctrl = new AbortController();
+            const tid = setTimeout(() => ctrl.abort(), 6000);
+            const resp = await fetch(SERVER_URL + '/api/agent/phone_step', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(plannerPayload), signal: ctrl.signal
+            });
+            clearTimeout(tid);
+            if (resp.ok) {
+              const data = await resp.json();
+              if (data && data.step) { step = data.step; serverOk = true; }
+            }
+          } catch (_sErr) {}
+          if (!serverOk && hasNative && PaiGenNative.getGeminiConfigJson && PaiGenNative.askLocalGemini) {
             const gCfg = JSON.parse(PaiGenNative.getGeminiConfigJson());
-            if (gCfg.has_key && gCfg.phone_brain_primary !== false) {
+            if (gCfg.has_key) {
               const gRes = JSON.parse(PaiGenNative.askLocalGemini(JSON.stringify(plannerPayload), 'json_step'));
               if (gRes.ok && gRes.reply) {
                 const m = String(gRes.reply).match(/\{[\s\S]*\}/);
                 step = m ? JSON.parse(m[0]) : { action: 'done', reason: gRes.reply };
-                localGeminiUsed = true;
+                serverOk = true;
               }
             }
           }
-          if (!localGeminiUsed) {
-            const resp = await fetch(SERVER_URL + '/api/agent/phone_step', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(plannerPayload)
-            });
-            const data = await resp.json();
-            step = data.step || { action: 'done', reason: 'Finished.' };
-          }
+          if (!serverOk) throw new Error('No planner reachable');
         } catch (e) {
           if (PaiGenNative.phoneOperatorRunLiveCommand) {
             try {
@@ -3737,43 +3744,61 @@
         speakOut(phoneRes.reply, 'en', null);
       }
 
-      // 2. Phone-Native Gemini Brain (uses bundled gen3 brain pack — ZERO Render hours for chat/voice!)
-      if (hasNative && !wantPcOnly && !wantBoth && selectedTarget !== 'render' && PaiGenNative.getGeminiConfigJson && PaiGenNative.askLocalGemini) {
+      const _needsRealtimeInternet = (q) => {
+        const l = String(q || '').toLowerCase().trim();
+        if (!l) return false;
+        if (/^(?:open|tap|click|press|hover|scroll|swipe|type|set alarm|set timer|turn on|turn off|mute|unmute|remember|forget|remind)\b/.test(l)) return false;
+        if (/\b(?:offline|locally|local ollama|without internet|no internet)\b/.test(l)) return false;
+        return /\b(?:temperature|weather|forecast|rainfall|humidity|aqi|air quality|heatwave|mausam|taapman|barish|sunrise|sunset|current time|exact time|real[- ]?time|what(?:'s| is) the time|time right now|time in [a-z]|date today|today(?:'s| is the) date|kitne baje|aaj ki date|aaj ka din|live score|match score|cricket score|football score|who won|breaking news|latest news|today(?:'s)? news|headlines|current events|stock price|share price|nifty|sensex|nasdaq|bitcoin price|btc price|eth price|crypto price|gold rate|gold price|silver rate|usd to inr|dollar rate|exchange rate|petrol price|diesel price|fuel price|flight status|train status|live traffic|check online|search online|live update)\b/.test(l);
+      };
+
+      const _tryPhoneGemini = (modeLabel, mode) => {
+        if (!hasNative || !PaiGenNative.getGeminiConfigJson || !PaiGenNative.askLocalGemini) return false;
         try {
           const gCfg = JSON.parse(PaiGenNative.getGeminiConfigJson());
-          if (gCfg.has_key && gCfg.phone_brain_primary !== false) {
-            document.getElementById('coreStatus').innerText = 'Thinking on-phone (Gemini · Zero Render)...';
-            const gRes = JSON.parse(PaiGenNative.askLocalGemini(query, 'chat'));
-            if (gRes.ok && gRes.reply) {
-              let safeReply = gRes.reply;
-              if (PaiGenNative.verifyGroundedReplyJson) {
-                try {
-                  const vr = JSON.parse(PaiGenNative.verifyGroundedReplyJson(safeReply, query));
-                  if (vr && vr.safe_reply) safeReply = vr.safe_reply;
-                } catch (_ve) {}
-              }
-              const hasHi = /[\u0900-\u097F]/.test(safeReply);
-              speakOut(safeReply, hasHi ? 'hi' : 'en', null);
-              const wikiBadge = gRes.wiki_title ? `\n[Wiki: ${gRes.wiki_title}]` : '';
-              addChatMsg('mainChatBox', safeReply + wikiBadge, 'ai');
-              const ms = gRes.latency_ms ? `${(gRes.latency_ms / 1000).toFixed(1)}s` : 'fast';
-              const wNote = gRes.wiki_title ? ` · Wiki` : '';
-              document.getElementById('coreStatus').innerText = `v13.1 · ${ms} · ${gRes.model || 'Gemini'}${wNote} · RSI v7 ON`;
-              return;
+          if (!gCfg.has_key) return false;
+          document.getElementById('coreStatus').innerText = modeLabel;
+          const gRes = JSON.parse(PaiGenNative.askLocalGemini(query, mode));
+          if (gRes.ok && gRes.reply) {
+            let safeReply = gRes.reply;
+            if (PaiGenNative.verifyGroundedReplyJson) {
+              try {
+                const vr = JSON.parse(PaiGenNative.verifyGroundedReplyJson(safeReply, query));
+                if (vr && vr.safe_reply) safeReply = vr.safe_reply;
+              } catch (_ve) {}
             }
+            const hasHi = /[\u0900-\u097F]/.test(safeReply);
+            speakOut(safeReply, hasHi ? 'hi' : 'en', null);
+            const wikiBadge = gRes.wiki_title ? `\n[Wiki: ${gRes.wiki_title}]` : '';
+            addChatMsg('mainChatBox', safeReply + wikiBadge, 'ai');
+            const ms = gRes.latency_ms ? `${(gRes.latency_ms / 1000).toFixed(1)}s` : 'fast';
+            const tag = mode === 'realtime' ? 'Gemini Live Web' : (gRes.model || 'Gemini Fallback');
+            document.getElementById('coreStatus').innerText = `v14.1.2 · ${ms} · ${tag}`;
+            return true;
           }
         } catch (_gErr) {}
+        return false;
+      };
+
+      // 2. Real-time Internet Queries -> ALWAYS Gemini API (Google Search grounding + live clock)
+      if (!wantPcOnly && !wantBoth && _needsRealtimeInternet(query)) {
+        if (_tryPhoneGemini('Fetching real-time info via Gemini...', 'realtime')) return;
       }
 
-      // 3. Forward ONLY PC control / fallback to Connected PC / Render Server
-      document.getElementById('coreStatus').innerText = 'Routing to ' + (wantPcOnly || wantBoth ? 'connected PC...' : 'Render + PC...');
+      // 3. Normal Chat & PC/Phone Tasks -> Ollama / PC Server FIRST; Gemini ONLY if offline/unreachable
+      document.getElementById('coreStatus').innerText = 'Routing to ' + (wantPcOnly || wantBoth ? 'connected PC (Ollama)...' : 'Ollama / Render Bridge...');
       const apiTarget = wantPcOnly || wantBoth ? 'pc' : (selectedTarget === 'render' ? 'render' : 'auto');
       try {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 12000);
         const res = await fetch(SERVER_URL + '/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query, origin: 'mobile', target: apiTarget })
+          body: JSON.stringify({ query, origin: 'mobile', target: apiTarget }),
+          signal: ctrl.signal
         });
+        clearTimeout(tid);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
         const reply = data.reply || data.message || 'Done.';
         const wikiSrc = data.wiki_source && data.wiki_source.title ? `\n[Wiki: ${data.wiki_source.title}]` : '';
@@ -3784,6 +3809,7 @@
           pollJobUntilDone(data.job_id);
         }
       } catch (e) {
+        if (!wantPcOnly && _tryPhoneGemini('Ollama offline — answering via Gemini...', 'chat')) return;
         const qLow = query.toLowerCase();
         const isWikiQ = qLow.includes('wikipedia') || qLow.includes('wiki ') || qLow.includes('look up ') || qLow.includes('history of ');
         if (isWikiQ && hasNative && PaiGenNative.fetchWikipediaSummary) {
@@ -3799,7 +3825,7 @@
         }
         const msg = wantPcOnly
           ? 'PC appears offline or unreachable — switch Route to Phone Only to run on your phone instead.'
-          : 'Render/PC Bridge unreachable — phone commands (open app, YouTube, web search, flashlight, volume) still work offline!';
+          : 'Ollama/Bridge unreachable and no Gemini key configured — offline phone commands still work!';
         addChatMsg('mainChatBox', msg, 'sys');
       } finally {
         document.getElementById('coreStatus').innerText = 'Ready · Male J.A.R.V.I.S. voice active';

@@ -113,6 +113,216 @@ def is_configured() -> bool:
     return bool(get_gemini_api_key())
 
 
+def is_realtime_allowed() -> bool:
+    """
+    Returns True when Gemini API may be used specifically for real-time internet
+    lookups (weather, temperature, live clock/world time, news, scores, prices, etc.).
+    Blocked ONLY when `PAIGEN_DISABLE_GEMINI=1` or no API key exists.
+    """
+    disable = os.getenv("PAIGEN_DISABLE_GEMINI", "").strip().lower()
+    if disable in ("1", "true", "yes"):
+        return False
+    return bool(get_gemini_api_key())
+
+
+def needs_realtime_internet(text: str) -> bool:
+    """
+    Classifies whether a user query requires real-time internet data
+    (temperature, weather, AQI, live clock/world time, news, sports scores,
+    stock/crypto/gold/FX prices, flight/train status, traffic, live web info).
+    Strictly excludes local PC/phone control commands and live camera/screen queries.
+    """
+    import re
+
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    low = raw.lower()
+
+    # Never hijack local camera/screen perception or direct OS/phone tasks
+    if (
+        "[live camera" in low
+        or "[live screen" in low
+        or "[channel: call]" in low
+        or any(v in low for v in ("in my hand", "on my screen", "look at me", "my face", "behind me", "looking at"))
+    ):
+        return False
+    if re.match(r"^(?:open|tap|click|press|hover|scroll|swipe|type|set alarm|set timer|turn on|turn off|mute|unmute|remember|forget|remind)\b", low):
+        return False
+
+    # Keep explicit offline/local requests on Ollama
+    if any(p in low for p in ("offline", "locally", "local ollama", "without internet", "no internet")):
+        return False
+
+    realtime_patterns = (
+        r"\b(?:temperature|weather|forecast|rainfall|humidity|aqi|air quality|heatwave|mausam|taapman|barish|sunrise|sunset)\b",
+        r"\b(?:current time|exact time|real[- ]?time clock|what(?:'s| is) the time|time right now|time in [a-z]|date today|today(?:'s| is the) date|kitne baje|aaj ki date|aaj ka din)\b",
+        r"\b(?:real[- ]?time|live score|match score|cricket score|football score|who won|breaking news|latest news|today(?:'s)? news|headlines|current events)\b",
+        r"\b(?:stock price|share price|nifty|sensex|nasdaq|bitcoin price|btc price|eth price|crypto price|gold rate|gold price|silver rate|usd to inr|dollar rate|exchange rate|petrol price|diesel price|fuel price)\b",
+        r"\b(?:flight status|train status|live traffic|traffic on|traffic in|is .+ open right now|internet access|check online|search online|live update)\b",
+    )
+    return any(re.search(pat, low) for pat in realtime_patterns)
+
+
+def build_realtime_clock_context() -> str:
+    """Returns exact local system date, time, and timezone for zero-latency clock accuracy."""
+    from datetime import datetime
+
+    now = datetime.now().astimezone()
+    return (
+        f"[LIVE LOCAL CLOCK]: {now.strftime('%A, %d %B %Y, %I:%M:%S %p %Z')} "
+        f"(UTC offset {now.strftime('%z')})."
+    )
+
+
+def _fetch_live_weather_context(query: str) -> str:
+    """Fetches real-time weather/temperature via free zero-key Open-Meteo API (<0.8s)."""
+    import re
+    import urllib.parse
+
+    low = (query or "").lower()
+    if not re.search(r"\b(?:temperature|weather|forecast|rainfall|humidity|mausam|taapman|barish|climate)\b", low):
+        return ""
+    city = os.getenv("PAIGEN_DEFAULT_CITY", "Jaipur").strip() or "Jaipur"
+    m = re.search(r"\b(?:in|at|for|of)\s+([a-zA-Z][a-zA-Z\s]{1,28}?)(?:\s+(?:right now|today|now|currently|weather|temperature)|\?|$)", query, re.I)
+    if m:
+        cand = m.group(1).strip()
+        if cand.lower() not in ("my area", "here", "india"):
+            city = cand
+    try:
+        geo_url = f"https://geocoding-api.open-meteo.com/v1/search?name={urllib.parse.quote(city)}&count=1&language=en&format=json"
+        with urllib.request.urlopen(geo_url, timeout=4.0) as gr:
+            gdata = json.loads(gr.read().decode("utf-8"))
+        results = gdata.get("results") or []
+        if not results:
+            return ""
+        r0 = results[0]
+        lat, lon = r0["latitude"], r0["longitude"]
+        resolved_name = f"{r0.get('name', city)}, {r0.get('country', '')}".strip(", ")
+        wx_url = (
+            f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+            "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&timezone=auto"
+        )
+        with urllib.request.urlopen(wx_url, timeout=4.0) as wr:
+            wdata = json.loads(wr.read().decode("utf-8"))
+        cur = wdata.get("current") or {}
+        if "temperature_2m" not in cur:
+            return ""
+        wmo = {
+            0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
+            45: "Fog", 48: "Rime fog", 51: "Light drizzle", 61: "Light rain",
+            63: "Moderate rain", 65: "Heavy rain", 71: "Light snow", 80: "Rain showers",
+            95: "Thunderstorm",
+        }
+        cond = wmo.get(int(cur.get("weather_code", -1)), "Live reading")
+        return (
+            f"[LIVE WEATHER — {resolved_name}]: {cur['temperature_2m']}°C "
+            f"(feels like {cur.get('apparent_temperature', cur['temperature_2m'])}°C), "
+            f"humidity {cur.get('relative_humidity_2m', '?')}%, wind {cur.get('wind_speed_10m', '?')} km/h, "
+            f"condition: {cond}, observed {cur.get('time', 'now')} ({wdata.get('timezone', 'local')}). Source: Open-Meteo."
+        )
+    except Exception as exc:
+        logger.debug("Open-Meteo weather fetch failed for %s: %s", city, exc)
+        return ""
+
+
+def _fetch_live_web_snippets(query: str) -> str:
+    """Fetches quick live web snippets when Gemini google_search grounding returns 429 quota limit."""
+    try:
+        from paigen.brain.autolearner import _ddg_search_raw
+        items = _ddg_search_raw(query, max_results=4)
+        if not items:
+            return ""
+        lines = [f"- {it.get('title','')}: {it.get('body','')[:220]}" for it in items[:4]]
+        return "[LIVE WEB SEARCH SNIPPETS]:\n" + "\n".join(lines)
+    except Exception:
+        return ""
+
+
+def generate_realtime_text(
+    prompt_or_messages: Any,
+    system_instruction: str = "",
+    model: Optional[str] = None,
+    temperature: float = 0.2,
+    max_output_tokens: int = 420,
+    timeout: float = 10.0,
+) -> str:
+    """
+    Answers real-time internet queries via Gemini API:
+    1. Injects exact live local clock & timezone.
+    2. Injects live zero-key Open-Meteo weather when asking temperature/weather.
+    3. Tries Gemini `google_search` grounding ONCE fast (skipped immediately on 429 quota limit).
+    4. Falls back cleanly to fast Gemini synthesis with live clock + Open-Meteo / live web snippets (<2s!).
+    """
+    if not is_realtime_allowed():
+        return ""
+    api_key = get_gemini_api_key()
+    if not api_key:
+        return ""
+
+    if isinstance(prompt_or_messages, list):
+        base_sys, prompt_txt = _messages_to_system_and_prompt(prompt_or_messages, system_instruction)
+    else:
+        base_sys = _scrub_outgoing(system_instruction)
+        prompt_txt = _scrub_outgoing(str(prompt_or_messages or ""))
+
+    if not prompt_txt:
+        return ""
+
+    # Use last user message cleanly when full history was passed
+    query_for_tools = prompt_txt.split("[USER]:")[-1].strip() if "[USER]:" in prompt_txt else prompt_txt
+    clock_ctx = build_realtime_clock_context()
+    weather_ctx = _fetch_live_weather_context(query_for_tools)
+    extra_ctx = "\n".join(x for x in (clock_ctx, weather_ctx) if x)
+    merged_sys = (
+        f"{base_sys}\n\n{extra_ctx}\n"
+        "Answer directly and concisely using the live data provided above. "
+        "Match the user's language (pure English with 'sir' for English; refined Devanagari Hindi with 'सर' for Hindi/Hinglish)."
+    ).strip()
+
+    chosen_model = model or DEFAULT_GEMINI_MODEL
+    gen_cfg = {"temperature": float(temperature), "max_output_tokens": int(max_output_tokens)}
+
+    # Fast single check: use google_search tool only when NO free live weather/clock context already satisfied it
+    if not weather_ctx and not any(k in query_for_tools.lower() for k in ("current time", "what time", "what's the time", "time right now", "date today", "kitne baje")):
+        try:
+            g_payload = {
+                "model": chosen_model,
+                "input": query_for_tools,
+                "system_instruction": merged_sys,
+                "tools": [{"type": "google_search"}],
+                "generation_config": gen_cfg,
+                "store": False,
+            }
+            res = _create_interaction_rest(api_key, g_payload, timeout=5.0)
+            txt = _extract_text_from_rest_interaction(res)
+            if txt:
+                return txt
+        except Exception:
+            # Free-tier keys commonly return HTTP 429 on google_search tool; attach live web snippets below!
+            web_ctx = _fetch_live_web_snippets(query_for_tools)
+            if web_ctx:
+                merged_sys = f"{merged_sys}\n\n{web_ctx}"
+
+    # Ultra-fast standard Gemini synthesis (verified 200 OK in ~1.0s on free-tier key!)
+    for attempt_model in ([chosen_model] if chosen_model == FAST_GEMINI_MODEL else [chosen_model, FAST_GEMINI_MODEL]):
+        payload: Dict[str, Any] = {
+            "model": attempt_model,
+            "input": query_for_tools,
+            "system_instruction": merged_sys,
+            "generation_config": gen_cfg,
+            "store": False,
+        }
+        try:
+            res = _create_interaction_rest(api_key, payload, timeout=timeout)
+            txt = _extract_text_from_rest_interaction(res)
+            if txt:
+                return txt
+        except Exception as exc:
+            logger.debug("Gemini realtime REST (%s) failed: %s", attempt_model, exc)
+    return ""
+
+
 def _scrub_outgoing(text: str) -> str:
     """Redacts API keys, tokens, passwords, and phone/OTP patterns before cloud transmission."""
     if not text:

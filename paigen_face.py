@@ -40,6 +40,7 @@ import webbrowser
 _WHISPER_AVAILABLE = importlib.util.find_spec("whisper") is not None
 
 # ─── Config ───────────────────────────────────────────────────────────────────
+os.environ.setdefault("PAIGEN_MIND_MODE", "auto")  # Local Ollama first; Gemini for real-time internet & Ollama-offline failover
 OLLAMA_URL      = os.getenv("PAIGEN_OLLAMA_URL",    "http://127.0.0.1:11434")
 VISION_MODEL    = os.getenv("PAIGEN_VISION_MODEL",  "qwen2.5vl:3b")
 CHAT_MODEL      = os.getenv("PAIGEN_CHAT_MODEL",    "paigen-v11:latest")

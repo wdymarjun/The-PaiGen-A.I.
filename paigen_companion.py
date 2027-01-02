@@ -27,9 +27,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
+
+os.environ.setdefault("PAIGEN_MIND_MODE", "auto")  # Local Ollama first; Gemini for real-time internet & Ollama-offline failover
 
 from paigen.brain.gemini_provider import DEFAULT_GEMINI_MODEL, FAST_GEMINI_MODEL
 from paigen.brain.wiki_grounding import fetch_wikipedia_summary
