@@ -41,7 +41,8 @@ _WHISPER_AVAILABLE = importlib.util.find_spec("whisper") is not None
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 os.environ.setdefault("PAIGEN_MIND_MODE", "auto")  # Local Ollama first; Gemini for real-time internet & Ollama-offline failover
-OLLAMA_URL      = os.getenv("PAIGEN_OLLAMA_URL",    "http://127.0.0.1:11434")
+COMPANION_VERSION = "14.2.0"
+OLLAMA_URL        = os.getenv("PAIGEN_OLLAMA_URL",    "http://127.0.0.1:11434")
 VISION_MODEL    = os.getenv("PAIGEN_VISION_MODEL",  "qwen2.5vl:3b")
 CHAT_MODEL      = os.getenv("PAIGEN_CHAT_MODEL",    "paigen-v11:latest")
 CAM_INDEX       = int(os.getenv("PAIGEN_CAM_INDEX", "0"))
@@ -63,6 +64,43 @@ from paigen.core.multimodal_fusion import MultimodalAffectFusion, extract_acoust
 from paigen.database.sqlite_store import SQLiteWALStore
 
 # Initialize unified SQLite persistence, Voice Engine, Visual Companion, Affect Fusion, and Cognitive Brain
+def _install_companion_crash_shield() -> None:
+    """Writes uncaught main/thread exceptions to logs/companion_crash.json (zero secrets)."""
+    def _record(kind: str, exc_type, exc_val, exc_tb) -> None:
+        import traceback
+        try:
+            log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+            os.makedirs(log_dir, exist_ok=True)
+            tb_txt = "".join(traceback.format_exception(exc_type, exc_val, exc_tb))[-1800:]
+            payload = {
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "version": COMPANION_VERSION,
+                "kind": kind,
+                "exception": getattr(exc_type, "__name__", str(exc_type)),
+                "message": str(exc_val)[:300],
+                "traceback_tail": tb_txt,
+            }
+            with open(os.path.join(log_dir, "companion_crash.json"), "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2)
+        except Exception:
+            pass
+
+    _prev_sys = sys.excepthook
+    def _sys_hook(exc_type, exc_val, exc_tb):
+        _record("main_thread", exc_type, exc_val, exc_tb)
+        if _prev_sys:
+            _prev_sys(exc_type, exc_val, exc_tb)
+    sys.excepthook = _sys_hook
+
+    if hasattr(threading, "excepthook"):
+        _prev_thr = threading.excepthook
+        def _thr_hook(args):
+            _record(f"thread:{getattr(args.thread, 'name', 'worker')}", args.exc_type, args.exc_value, args.exc_traceback)
+            if _prev_thr:
+                _prev_thr(args)
+        threading.excepthook = _thr_hook
+
+_install_companion_crash_shield()
 db_store = SQLiteWALStore()
 brain = CognitiveBrain(model_name=CHAT_MODEL, ollama_base_url=OLLAMA_URL, db_store=db_store)
 telemetry = TelemetryContext(user_name="Arjun", session_id="face_gui_session")
@@ -295,6 +333,52 @@ def toggle_mic(enable: Optional[bool] = None) -> bool:
     return state.mic_enabled
 
 # ─── Live Desktop Action Feedback Handler ────────────────────────────────────
+def _handle_instant_companion_command(text: str) -> Optional[str]:
+    """Zero-latency live PC/Ollama/Gemini/RTX-5050/RSI-v8 health snapshot (zero hallucination)."""
+    low = (text or "").strip().lower()
+    cues = ("system status", "health check", "companion status", "paigen status", "check gpu", "vram status", "check ollama")
+    if not any(c in low for c in cues):
+        return None
+    import socket
+    from paigen.brain import gemini_provider as _gp
+    ollama_ok = False
+    model_count = 0
+    try:
+        with socket.create_connection(("127.0.0.1", 11434), timeout=0.4):
+            ollama_ok = True
+        with urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=1.5) as r:
+            model_count = len(json.loads(r.read().decode("utf-8")).get("models", []))
+    except Exception:
+        pass
+    gpu_line = "GPU unavailable"
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,memory.used,memory.free,utilization.gpu", "--format=csv,noheader"],
+            timeout=2.5, text=True, stderr=subprocess.DEVNULL
+        ).strip()
+        if out:
+            gpu_line = out
+    except Exception:
+        pass
+    mem_cnt = 0
+    try:
+        mem_cnt = db_store.count_memories()
+    except Exception:
+        pass
+    disk_free_gb = 0.0
+    try:
+        disk_free_gb = round(shutil.disk_usage(os.path.dirname(os.path.abspath(__file__))).free / (1024 ** 3), 1)
+    except Exception:
+        pass
+    gem_state = "ready (realtime + offline failover)" if _gp.is_realtime_allowed() else "disabled/no key"
+    return (
+        f"PaiGen Windows Companion v{COMPANION_VERSION} status, sir. "
+        f"Ollama is {'ONLINE' if ollama_ok else 'OFFLINE'} ({model_count} models, num_ctx 4096). "
+        f"Gemini is {gem_state}. GPU: {gpu_line}. "
+        f"Disk free: {disk_free_gb} GB. Local memories: {mem_cnt}."
+    )
+
+
 def _on_desktop_action_status(msg: str):
     """Updates live UI and status line when desktop actions run."""
     state.status_line = msg
@@ -1010,6 +1094,14 @@ def _brain_worker():
             chat_q.task_done()
             continue
 
+        instant_status = _handle_instant_companion_command(text)
+        if instant_status:
+            state.status_line = "Live System Status"
+            ui_msg_q.put(f"PAIGEN: {instant_status}")
+            speak(instant_status)
+            chat_q.task_done()
+            continue
+
         controller_reply = DesktopController.execute_command(
             text, 
             status_callback=_on_desktop_action_status
@@ -1076,6 +1168,13 @@ def _brain_worker():
 
         # Stream tokens live to typing box while IMMEDIATELY speaking the very first clause
         import re as _re
+        from paigen.brain import gemini_provider as _gp_route
+        if _gp_route.needs_realtime_internet(text) and _gp_route.is_realtime_allowed():
+            state.status_line = "Gemini Live · Web/Weather/Clock"
+        elif _gp_route.OLLAMA_CIRCUIT.is_open() and _gp_route.is_configured():
+            state.status_line = "Gemini Failover (Ollama offline)"
+        else:
+            state.status_line = f"Ollama · {CHAT_MODEL} (4K ctx)"
         flush_tts_queue()
         ui_msg_q.put(("__STREAM_START__", ""))
         full_chunks = []
@@ -1106,8 +1205,8 @@ def _brain_worker():
                         sent_buf = rest
                     else:
                         break
-        except Exception:
-            pass
+        except Exception as _stream_err:
+            state.status_line = f"Stream error: {type(_stream_err).__name__}"
         if sent_buf.strip():
             speak_chunk(sent_buf.strip())
         ui_msg_q.put(("__STREAM_END__", ""))
@@ -1115,6 +1214,7 @@ def _brain_worker():
         if not reply:
             reply = brain.query(text_augmented, ctx=telemetry)
             speak(reply)
+        state.status_line = "PaiGen online"
 
         with history_lock:
             state.chat_history += [

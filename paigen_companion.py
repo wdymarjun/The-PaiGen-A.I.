@@ -43,8 +43,9 @@ from paigen.disciplined.memory import ProvenanceMemory
 from paigen.disciplined.proactive import ProactiveRuleEngine
 from paigen.senses.voice_engine import DEFAULT_EN_VOICE, DEFAULT_HI_VOICE, DEFAULT_PITCH, DEFAULT_RATE
 
-COMPANION_VERSION = "13.1.0"
+COMPANION_VERSION = "14.2.0"
 ACTIVE_OLLAMA_MODEL = "paigen-v11:latest"
+HOVER_CONTROLLER_MODEL = "paigen-hover-v13:latest"
 
 
 def _companion_parity_counts() -> dict:
@@ -85,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--task", type=str, default="", help="Save a personal task to local SQLite RAG memory")
     parser.add_argument("--memory", type=str, default="", help="Search personal SQLite RAG memory")
     parser.add_argument("--wiki", type=str, default="", help="Run fast on-demand Wikipedia grounding lookup")
+    parser.add_argument("--ask", type=str, default="", help="Ask PaiGen via smart 3-rule router (Gemini live / Ollama first / Gemini failover)")
     parser.add_argument("--install-startup", action="store_true", help="Install opt-in Windows login launcher")
     parser.add_argument("--remove-startup", action="store_true", help="Remove Windows login launcher")
     parser.add_argument("--eval", action="store_true", help="Run fixed benchmark suite and save report")
@@ -121,6 +123,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(hit, indent=2, ensure_ascii=False))
         return 0
 
+    if args.ask:
+        from paigen.brain.cognitive import CognitiveBrain
+        brain = CognitiveBrain(model_name=ACTIVE_OLLAMA_MODEL, ollama_base_url="http://127.0.0.1:11434", db_store=store)
+        ans = "".join(brain.query_stream(args.ask))
+        print(ans)
+        return 0
+
     if args.install_startup:
         res = CompanionService.configure_windows_startup(True, port=args.port)
         print(json.dumps(res, indent=2))
@@ -155,10 +164,21 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.status or not args.serve:
+        import socket
+        ollama_online = False
+        try:
+            with socket.create_connection(("127.0.0.1", 11434), timeout=0.4):
+                ollama_online = True
+        except OSError:
+            ollama_online = False
         out = {
             "version": COMPANION_VERSION,
             "active_ollama_model": ACTIVE_OLLAMA_MODEL,
-            "rsi_version": "v7",
+            "hover_controller_model": HOVER_CONTROLLER_MODEL,
+            "num_ctx": 4096,
+            "ollama_online": ollama_online,
+            "routing_policy": "realtime_gemini_with_clock_openmeteo -> local_ollama_first -> gemini_offline_failover",
+            "rsi_version": "v8",
             "pure_english_mirror": True,
             "wiki_grounding": "rest_opensearch_on_demand",
             "gemini_defaults": {"primary": DEFAULT_GEMINI_MODEL, "fast": FAST_GEMINI_MODEL},
