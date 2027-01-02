@@ -108,12 +108,10 @@
       height: 19px;
     }
 
-    /* Top Header */
+    /* Top Header (solid OLED fill — removes live backdrop-filter blur to prevent Adreno GPU race) */
     .topbar {
       padding: 12px 16px;
-      background: rgba(0, 0, 0, 0.88);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
+      background: rgba(5, 5, 5, 0.96);
       border-bottom: 1px solid var(--line);
       display: flex;
       justify-content: space-between;
@@ -431,6 +429,7 @@
       width: 100%;
       height: 100%;
       display: block;
+      contain: strict;
       touch-action: none;
     }
 
@@ -942,7 +941,7 @@
       height: 15px;
     }
 
-    /* Bottom Navigation Dock */
+    /* Bottom Navigation Dock (solid OLED fill — removes live backdrop-filter blur to prevent Adreno GPU race) */
     .bottom-nav {
       position: fixed;
       bottom: 0;
@@ -950,9 +949,7 @@
       right: 0;
       height: 68px;
       padding-bottom: env(safe-area-inset-bottom, 0px);
-      background: rgba(6, 6, 6, 0.94);
-      backdrop-filter: blur(20px);
-      -webkit-backdrop-filter: blur(20px);
+      background: rgba(6, 6, 6, 0.97);
       border-top: 1px solid var(--line);
       display: grid;
       grid-template-columns: repeat(4, 1fr);
@@ -1938,6 +1935,8 @@
     const _dpr = Math.min(window.devicePixelRatio || 1, 2.0);
     let _glLost = false;
     let _paigenPaused = false;
+    let _coreTabVisible = true;
+    let _lastDrawMs = 0;
     let _rafId = 0;
     const _CS = 244;
     const _HALF = _CS / 2;
@@ -1990,8 +1989,8 @@
     let _glState = null;
     function _initCoreWebGL() {
       if (!glCanvas) return null;
-      const gl = glCanvas.getContext('webgl', { alpha: true, antialias: true, powerPreference: 'default', preserveDrawingBuffer: false, premultipliedAlpha: true })
-        || glCanvas.getContext('experimental-webgl', { alpha: true, antialias: true, preserveDrawingBuffer: false });
+      const gl = glCanvas.getContext('webgl', { alpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'default', preserveDrawingBuffer: false, premultipliedAlpha: true })
+        || glCanvas.getContext('experimental-webgl', { alpha: true, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false });
       if (!gl) return null;
 
       glCanvas.width = Math.round(_CS * _dpr);
@@ -2338,10 +2337,17 @@
     }
 
     function _scheduleFaceFrame() {
-      if (_paigenPaused || document.hidden) return;
+      if (_paigenPaused || !_coreTabVisible || document.hidden) return;
       if (!_rafId) {
-        _rafId = requestAnimationFrame(() => {
+        _rafId = requestAnimationFrame((nowMs) => {
           _rafId = 0;
+          const active = dragging3d || isSpeaking || isListening || activeCall.active || shockPhase > 0;
+          const minInterval = active ? 0 : 32; // 60 FPS active, calm 30 FPS idle (slashes Adreno contention)
+          if (minInterval && (nowMs - _lastDrawMs) < minInterval) {
+            _scheduleFaceFrame();
+            return;
+          }
+          _lastDrawMs = nowMs;
           drawFace();
         });
       }
@@ -2374,7 +2380,7 @@
     }
 
     function drawFace() {
-      if (_paigenPaused || document.hidden) { _rafId = 0; return; }
+      if (_paigenPaused || !_coreTabVisible || document.hidden) { _rafId = 0; return; }
       tick++;
       const tSec = tick * 0.01667;
       micLevel += (micLevelTarget - micLevel) * 0.22;
@@ -2608,6 +2614,13 @@
       else {
         const match = document.querySelector(`.nav-btn[data-tab="${id}"]`);
         if (match) match.classList.add('active');
+      }
+      _coreTabVisible = (id === 'tab-core');
+      if (!_coreTabVisible && _rafId) {
+        cancelAnimationFrame(_rafId);
+        _rafId = 0;
+      } else if (_coreTabVisible) {
+        _scheduleFaceFrame();
       }
       if (id === 'tab-pc') { connectLanWs(); refreshScreen(); }
       if (id === 'tab-vault') loadVault();
@@ -4146,7 +4159,7 @@
           cctx.strokeStyle = '#FFFFFF';
           cctx.lineWidth = 2;
           cctx.shadowColor = '#000000';
-          cctx.shadowBlur = 4;
+          cctx.shadowBlur = 0;
           cctx.beginPath(); cctx.arc(vx, vy, 9, 0, Math.PI * 2); cctx.stroke();
           cctx.fillStyle = '#FFFFFF';
           cctx.beginPath(); cctx.arc(vx, vy, 2.5, 0, Math.PI * 2); cctx.fill();
