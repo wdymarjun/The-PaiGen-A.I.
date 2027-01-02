@@ -33,6 +33,7 @@ import android.telecom.TelecomManager;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -70,6 +71,7 @@ public class MainActivity extends Activity {
     private Intent pendingCallIntent = null;
     private boolean pendingVoiceAsk = false;
     private String pendingApkSha = "";
+    private int renderRecoveryCount = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -89,14 +91,46 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        try {
+            if (webView != null) {
+                webView.evaluateJavascript("window.setNativeAppPaused && window.setNativeAppPaused(true);", null);
+                webView.onPause();
+                webView.pauseTimers();
+            }
+        } catch (Throwable ignored) {
+        }
+        super.onPause();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        try {
+            if (webView != null) {
+                webView.onResume();
+                webView.resumeTimers();
+                webView.evaluateJavascript("window.setNativeAppPaused && window.setNativeAppPaused(false);", null);
+            }
+        } catch (Throwable ignored) {
+        }
         if (!pendingApkSha.isEmpty()) {
             File apkFile = new File(getFilesDir(), "ota/PaiGen-Update.apk");
             if (apkFile.exists() && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls())) {
                 String sha = pendingApkSha;
                 pendingApkSha = "";
                 launchApkInstaller(sha);
+            }
+        }
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_BACKGROUND) {
+            try {
+                if (webView != null) webView.clearCache(false);
+            } catch (Throwable ignored) {
             }
         }
     }
@@ -357,8 +391,40 @@ public class MainActivity extends Activity {
                 }
                 if (pendingVoiceAsk) {
                     pendingVoiceAsk = false;
-                    mainHandler.postDelayed(() -> webView.evaluateJavascript("window.listenMainQuery && window.listenMainQuery();", null), 300L);
+                    mainHandler.postDelayed(() -> {
+                        try {
+                            if (webView != null) {
+                                webView.evaluateJavascript("window.listenMainQuery && window.listenMainQuery();", null);
+                            }
+                        } catch (Throwable ignored) {}
+                    }, 300L);
                 }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // Recover cleanly from Adreno GPU / Chromium renderer crashes instead of killing the app
+                renderRecoveryCount++;
+                pageLoaded = false;
+                try {
+                    if (view != null) {
+                        if (view.getParent() instanceof FrameLayout) {
+                            ((FrameLayout) view.getParent()).removeView(view);
+                        }
+                        view.destroy();
+                    }
+                } catch (Throwable ignored) {}
+                webView = null;
+                if (renderRecoveryCount <= 3 && !isFinishing() && !isDestroyed()) {
+                    mainHandler.postDelayed(() -> {
+                        try {
+                            if (!isFinishing() && !isDestroyed()) {
+                                setupWebView();
+                            }
+                        } catch (Throwable ignored) {}
+                    }, 350L);
+                }
+                return true;
             }
         });
         webView.setBackgroundColor(Color.BLACK);
@@ -621,17 +687,38 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (speechRecognizer != null) speechRecognizer.destroy();
-        if (tts != null) {
-            tts.stop();
-            tts.shutdown();
-        }
-        recorderManager.stopRecording();
-        recorderManager.stopPlayback();
+        try { if (speechRecognizer != null) { speechRecognizer.destroy(); speechRecognizer = null; } } catch (Throwable ignored) {}
+        try {
+            if (tts != null) {
+                tts.stop();
+                tts.shutdown();
+                tts = null;
+            }
+        } catch (Throwable ignored) {}
+        try { if (recorderManager != null) { recorderManager.stopRecording(); recorderManager.stopPlayback(); } } catch (Throwable ignored) {}
+        try {
+            if (webView != null) {
+                webView.loadUrl("about:blank");
+                webView.clearHistory();
+                webView.removeAllViews();
+                webView.destroy();
+                webView = null;
+            }
+        } catch (Throwable ignored) {}
         super.onDestroy();
     }
 
     public class PaiGenNativeBridge {
+        @JavascriptInterface
+        public String getLastCrashJson() {
+            return PaiGenApplication.readLastCrashJson(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void clearLastCrash() {
+            PaiGenApplication.clearLastCrash(MainActivity.this);
+        }
+
         @JavascriptInterface
         public String getConfigJson() {
             SharedPreferences prefs = getSharedPreferences("paigen_prefs", MODE_PRIVATE);

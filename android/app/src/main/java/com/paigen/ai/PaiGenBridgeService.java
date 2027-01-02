@@ -55,10 +55,16 @@ public class PaiGenBridgeService extends Service {
         super.onCreate();
         ensureChannels();
         running = true;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_BG_ID, buildBgNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTIF_BG_ID, buildBgNotification());
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_BG_ID, buildBgNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(NOTIF_BG_ID, buildBgNotification());
+            }
+        } catch (Throwable t) {
+            running = false;
+            stopSelf();
+            return;
         }
         handler.post(heartbeatTask);
     }
@@ -82,16 +88,20 @@ public class PaiGenBridgeService extends Service {
 
     private void ensureChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationManager nm = getSystemService(NotificationManager.class);
-            NotificationChannel bg = new NotificationChannel(
-                CHANNEL_BG, "PaiGen PC Link", NotificationManager.IMPORTANCE_LOW
-            );
-            NotificationChannel call = new NotificationChannel(
-                CHANNEL_CALL, "PaiGen Incoming Call Prompt", NotificationManager.IMPORTANCE_HIGH
-            );
-            call.enableVibration(true);
-            nm.createNotificationChannel(bg);
-            nm.createNotificationChannel(call);
+            try {
+                NotificationManager nm = getSystemService(NotificationManager.class);
+                if (nm == null) return;
+                NotificationChannel bg = new NotificationChannel(
+                    CHANNEL_BG, "PaiGen PC Link", NotificationManager.IMPORTANCE_LOW
+                );
+                NotificationChannel call = new NotificationChannel(
+                    CHANNEL_CALL, "PaiGen Incoming Call Prompt", NotificationManager.IMPORTANCE_HIGH
+                );
+                call.enableVibration(true);
+                nm.createNotificationChannel(bg);
+                nm.createNotificationChannel(call);
+            } catch (Throwable ignored) {
+            }
         }
     }
 

@@ -335,8 +335,11 @@ public class PaiGenOverlayService extends Service {
                         if (Math.abs(dx) > 8 || Math.abs(dy) > 8) moved = true;
                         params.x = initialX + dx;
                         params.y = initialY + dy;
-                        if (windowManager != null && rootContainer != null) {
-                            windowManager.updateViewLayout(rootContainer, params);
+                        if (windowManager != null && rootContainer != null && rootContainer.isAttachedToWindow()) {
+                            try {
+                                windowManager.updateViewLayout(rootContainer, params);
+                            } catch (Throwable ignored) {
+                            }
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
@@ -369,7 +372,15 @@ public class PaiGenOverlayService extends Service {
         params.gravity = Gravity.TOP | Gravity.START;
         params.x = dp(16);
         params.y = dp(140);
-        windowManager.addView(rootContainer, params);
+        try {
+            if (windowManager != null && rootContainer != null) {
+                windowManager.addView(rootContainer, params);
+            } else {
+                stopSelf();
+            }
+        } catch (Throwable ignored) {
+            stopSelf();
+        }
     }
 
     private void refreshUiState() {

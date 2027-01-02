@@ -1935,7 +1935,10 @@
     const glCanvas = document.getElementById('faceGlCanvas');
     const canvas = document.getElementById('faceCanvas');
     const ctx = canvas.getContext('2d');
-    const _dpr = Math.min(window.devicePixelRatio || 1, 2.25);
+    const _dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+    let _glLost = false;
+    let _paigenPaused = false;
+    let _rafId = 0;
     const _CS = 244;
     const _HALF = _CS / 2;
     canvas.width = Math.round(_CS * _dpr);
@@ -1987,8 +1990,8 @@
     let _glState = null;
     function _initCoreWebGL() {
       if (!glCanvas) return null;
-      const gl = glCanvas.getContext('webgl', { alpha: true, antialias: true, powerPreference: 'high-performance', premultipliedAlpha: true })
-        || glCanvas.getContext('experimental-webgl', { alpha: true, antialias: true });
+      const gl = glCanvas.getContext('webgl', { alpha: true, antialias: true, powerPreference: 'default', preserveDrawingBuffer: false, premultipliedAlpha: true })
+        || glCanvas.getContext('experimental-webgl', { alpha: true, antialias: true, preserveDrawingBuffer: false });
       if (!gl) return null;
 
       glCanvas.width = Math.round(_CS * _dpr);
@@ -2334,7 +2337,44 @@
       } catch (e) { }
     }
 
+    function _scheduleFaceFrame() {
+      if (_paigenPaused || document.hidden) return;
+      if (!_rafId) {
+        _rafId = requestAnimationFrame(() => {
+          _rafId = 0;
+          drawFace();
+        });
+      }
+    }
+    window.setNativeAppPaused = function (paused) {
+      _paigenPaused = !!paused;
+      if (_paigenPaused && _rafId) {
+        cancelAnimationFrame(_rafId);
+        _rafId = 0;
+      } else if (!_paigenPaused) {
+        _scheduleFaceFrame();
+      }
+    };
+    document.addEventListener('visibilitychange', () => {
+      window.setNativeAppPaused(document.hidden);
+    });
+    window.addEventListener('pagehide', () => window.setNativeAppPaused(true));
+    window.addEventListener('pageshow', () => window.setNativeAppPaused(false));
+    if (glCanvas) {
+      glCanvas.addEventListener('webglcontextlost', (e) => {
+        e.preventDefault();
+        _glLost = true;
+        _glState = null;
+      }, false);
+      glCanvas.addEventListener('webglcontextrestored', () => {
+        _glLost = false;
+        try { _glState = _initCoreWebGL(); } catch (_e) { _glState = null; }
+        _scheduleFaceFrame();
+      }, false);
+    }
+
     function drawFace() {
+      if (_paigenPaused || document.hidden) { _rafId = 0; return; }
       tick++;
       const tSec = tick * 0.01667;
       micLevel += (micLevelTarget - micLevel) * 0.22;
@@ -2376,22 +2416,32 @@
       const pxScale = _HALF * 0.84;
 
       // 1. Render 26,000 GPU-accelerated micro-particles with depth-of-field & rim lighting
-      if (_glState) {
-        const { gl, count, u } = _glState;
-        gl.clearColor(0, 0, 0, 0);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        gl.uniform1f(u.time, tSec);
-        gl.uniform1f(u.rotX, rotX);
-        gl.uniform1f(u.rotY, rotY);
-        gl.uniform1f(u.energy, energy);
-        gl.uniform1f(u.pulse, pulseBoost);
-        gl.uniform1f(u.shock, shockPhase);
-        gl.uniform1f(u.killed, _v8Killed ? 1.0 : 0.0);
-        gl.uniform1f(u.dpr, _dpr);
-        gl.uniform3f(u.rTiltX, ringTiltX[0], ringTiltX[1], ringTiltX[2]);
-        gl.uniform3f(u.rTiltY, ringTiltY[0], ringTiltY[1], ringTiltY[2]);
-        gl.uniform3f(u.rRad, ringRadN[0], ringRadN[1], ringRadN[2]);
-        gl.drawArrays(gl.POINTS, 0, count);
+      if (_glState && !_glLost) {
+        try {
+          const { gl, count, u } = _glState;
+          if (gl.isContextLost && gl.isContextLost()) {
+            _glLost = true;
+            _glState = null;
+          } else {
+            gl.clearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.uniform1f(u.time, tSec);
+            gl.uniform1f(u.rotX, rotX);
+            gl.uniform1f(u.rotY, rotY);
+            gl.uniform1f(u.energy, energy);
+            gl.uniform1f(u.pulse, pulseBoost);
+            gl.uniform1f(u.shock, shockPhase);
+            gl.uniform1f(u.killed, _v8Killed ? 1.0 : 0.0);
+            gl.uniform1f(u.dpr, _dpr);
+            gl.uniform3f(u.rTiltX, ringTiltX[0], ringTiltX[1], ringTiltX[2]);
+            gl.uniform3f(u.rTiltY, ringTiltY[0], ringTiltY[1], ringTiltY[2]);
+            gl.uniform3f(u.rRad, ringRadN[0], ringRadN[1], ringRadN[2]);
+            gl.drawArrays(gl.POINTS, 0, count);
+          }
+        } catch (_glErr) {
+          _glLost = true;
+          _glState = null;
+        }
       }
 
       // 2. Render razor-sharp optical HUD hairlines, calibration ticks, glass crescent & shockwaves
@@ -2519,9 +2569,14 @@
       ctx.fillStyle = ic;
       ctx.beginPath(); ctx.arc(cx, cy, innerR, 0, Math.PI * 2); ctx.fill();
 
-      requestAnimationFrame(drawFace);
+      if (_glLost) {
+        // Skip WebGL draw cleanly until context restores
+        _scheduleFaceFrame();
+        return;
+      }
+      _scheduleFaceFrame();
     }
-    drawFace();
+    _scheduleFaceFrame();
 
     window.onNativeSpeakState = function (speaking) {
       isSpeaking = !!speaking;
