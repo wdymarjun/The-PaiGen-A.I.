@@ -1251,7 +1251,14 @@ public class MainActivity extends Activity {
 
         private String extractWikiTopic(String raw) {
             if (raw == null) return "";
-            String t = raw.replaceAll("(?i)\\b(search\\s+wikipedia(\\s+(for|about))?|search\\s+wiki(\\s+(for|about))?|wikipedia(\\s+(on|for|about))?|wiki\\s*:|wiki(\\s+(on|for|about))?|look\\s+up|according\\s+to\\s+wiki(pedia)?|tell\\s+me\\s+about\\s+the\\s+history\\s+of|history\\s+of)\\b\\s*", " ");
+            String t = raw;
+            java.util.regex.Matcher mClause = java.util.regex.Pattern.compile(
+                "(?i)\\b(?:search\\s+wikipedia(?:\\s+(?:for|about))?|search\\s+wiki(?:\\s+(?:for|about))?|wikipedia(?:\\s+(?:on|for|about))?|wiki\\s*:|wiki(?:\\s+(?:on|for|about))?|look\\s+up(?:\\s+wikipedia(?:\\s+(?:on|for|about))?)?|according\\s+to\\s+wiki(?:pedia)?|history\\s+of)\\s+(.+)$"
+            ).matcher(t);
+            if (mClause.find()) {
+                t = mClause.group(1);
+            }
+            t = t.replaceAll("(?i)\\b(search\\s+wikipedia(\\s+(for|about))?|search\\s+wiki(\\s+(for|about))?|wikipedia(\\s+(on|for|about))?|wiki\\s*:|wiki(\\s+(on|for|about))?|look\\s+up|according\\s+to\\s+wiki(pedia)?|tell\\s+me\\s+about\\s+the\\s+history\\s+of|history\\s+of)\\b\\s*", " ");
             t = t.replaceAll("(?i)\\b(on|from|via)\\s+wikipedia\\b", " ");
             t = t.replaceAll("(?i)\\b(what\\s+is|who\\s+is|who\\s+was|explain)\\b", " ");
             t = t.replaceAll("[?!.,;:\"'`]+", " ").replaceAll("\\s+", " ").trim();

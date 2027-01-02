@@ -236,7 +236,7 @@ class TestVercelCloudRelay(unittest.TestCase):
             # 1. Ping confirms full parent architecture
             with urllib.request.urlopen(f"{self.base_url}/api/ping", timeout=4) as r:
                 ping = json.loads(r.read().decode("utf-8"))
-                self.assertEqual(ping.get("architecture"), "full_paigen_v5")
+                self.assertEqual(ping.get("architecture"), "full_paigen_v11_rsi_v7")
                 self.assertTrue(ping.get("parent_brain"))
 
             # 2. Psychology endpoint classifies Hindi OTP scam natively on Render
@@ -298,7 +298,8 @@ class TestVercelCloudRelay(unittest.TestCase):
             with urllib.request.urlopen(req_ver, timeout=4) as resp:
                 vdata = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(vdata.get("version_code", 0) >= 18)
-                self.assertEqual(vdata.get("version_name"), "6.0.0")
+                self.assertTrue(bool(vdata.get("version_name")))
+                self.assertGreaterEqual(int(vdata.get("version_code", 0)), 41)
                 self.assertTrue(len(vdata.get("bundle_sha256", "")) == 64)
             req_bun = urllib.request.Request(
                 f"{self.base_url}/api/app/bundle",
@@ -306,7 +307,7 @@ class TestVercelCloudRelay(unittest.TestCase):
             )
             with urllib.request.urlopen(req_bun, timeout=4) as resp:
                 html_bytes = resp.read()
-                self.assertIn(b"PAIGEN AI", html_bytes)
+                self.assertIn(b"paigen ai", html_bytes.lower())
 
         # 5. Config save/load persistence
         with tempfile.TemporaryDirectory() as td:

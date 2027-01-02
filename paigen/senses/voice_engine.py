@@ -220,13 +220,16 @@ class VoiceEngine:
 
     def select_voice(self, text: str, voice_override: Optional[str] = None) -> str:
         if voice_override:
-            ov = voice_override.strip()
-            if ov.lower() in ("jarvis", "male", "en", "gb", "ryan", "william", "hi", "hindi", "auto"):
-                return self.en_voice
-            if ov.lower() == "madhur":
-                return "hi-IN-MadhurNeural"
-            return ov
-        # Always keep the EXACT SAME multilingual male voice identity for English, Hinglish & Hindi!
+            ov = voice_override.strip().lower()
+            if ov in ("hi", "hindi", "madhur", "devanagari"):
+                return self.hi_voice
+            if ov in ("auto", "default"):
+                return self.hi_voice if is_devanagari(text) else self.en_voice
+            if ov in ("jarvis", "male", "en", "gb", "ryan", "william"):
+                # Respect Devanagari pronunciation accuracy even when jarvis/male is requested
+                return self.hi_voice if is_devanagari(text) else self.en_voice
+            return voice_override.strip()
+        # Route Devanagari text to natural Hindi male voice; English/Hinglish to crisp British male voice
         return self.hi_voice if is_devanagari(text) else self.en_voice
 
     def interrupt(self) -> None:
@@ -286,8 +289,10 @@ class VoiceEngine:
                 yield cached
                 return
 
+        is_hi = is_devanagari(clean)
+        fallback_list = ("hi-IN-MadhurNeural", "hi-IN-SwaraNeural") if is_hi else MULTILINGUAL_MALE_FALLBACKS
         candidates = [target_voice]
-        for alt in MULTILINGUAL_MALE_FALLBACKS:
+        for alt in fallback_list:
             if alt not in candidates:
                 candidates.append(alt)
 
@@ -358,10 +363,11 @@ class VoiceEngine:
 
         raw: Optional[bytes] = None
         try:
-            # 1. Primary: Microsoft Edge Neural MALE Voice (fluent, fast, zero-key)
+            # 1. Primary: Microsoft Edge Neural Voice (fluent, fast, zero-key; Hindi-safe fallback chain)
             if EDGE_TTS_OK and self._voice_mode != "offline":
+                fallback_list = ("hi-IN-MadhurNeural", "hi-IN-SwaraNeural") if is_devanagari(clean) else MULTILINGUAL_MALE_FALLBACKS
                 candidates = [target_voice]
-                for alt in MULTILINGUAL_MALE_FALLBACKS:
+                for alt in fallback_list:
                     if alt not in candidates:
                         candidates.append(alt)
                 for cand in candidates:

@@ -88,7 +88,12 @@ $VersionJsonPath = Join-Path $DistDir "version.json"
 $ManifestTxt = Get-Content $Manifest -Raw -Encoding UTF8
 $Vc = if ($ManifestTxt -match 'versionCode="(\d+)"') { [int]$Matches[1] } else { 5 }
 $Vn = if ($ManifestTxt -match 'versionName="([^"]+)"') { $Matches[1] } else { "5.0.0" }
-$BundleHash = (Get-FileHash (Join-Path $AssetsDir "index.html") -Algorithm SHA256).Hash.ToLower()
+$BundleBytes = [System.IO.File]::ReadAllBytes((Join-Path $AssetsDir "index.html"))
+$BundleLfText = [System.Text.Encoding]::UTF8.GetString($BundleBytes).Replace("`r`n", "`n")
+$BundleLfBytes = (New-Object System.Text.UTF8Encoding $false).GetBytes($BundleLfText)
+$ShaAlg = [System.Security.Cryptography.SHA256]::Create()
+$BundleHash = ([System.BitConverter]::ToString($ShaAlg.ComputeHash($BundleLfBytes)) -replace "-", "").ToLower()
+$ShaAlg.Dispose()
 $ApkHash = (Get-FileHash $FinalApk -Algorithm SHA256).Hash.ToLower()
 $ApkSize = (Get-Item $FinalApk).Length
 $JsonStr = @{ version_code = $Vc; version_name = $Vn; bundle_sha256 = $BundleHash; apk_sha256 = $ApkHash; apk_size = $ApkSize } | ConvertTo-Json
@@ -106,7 +111,14 @@ try {
     Push-Location $RepoRoot
     Write-Host "[RSI v8 Post-Update Audit] Running A->Z inspection after APK build..."
     python -m paigen.rsi.rsi_v8_governor scan --offline --no-ai | Out-Null
-    python -c "import sqlite3; c=sqlite3.connect('data/rsi_v8_admin.db'); r=c.execute('SELECT scan_id, overall_status, pass_count, warn_count, fail_count FROM scans ORDER BY created_at DESC LIMIT 1').fetchone(); p=c.execute(\"SELECT COUNT(*) FROM proposals WHERE status='PENDING_ADMIN'\").fetchone()[0]; print(f'[RSI v8] {r[0]} status={r[1]} PASS={r[2]} WARN={r[3]} FAIL={r[4]} PENDING_ADMIN={p}')"
+    @'
+import sqlite3
+c = sqlite3.connect("data/rsi_v8_admin.db")
+r = c.execute("SELECT scan_id, overall_status, pass_count, warn_count, fail_count FROM scans ORDER BY created_at DESC LIMIT 1").fetchone()
+p = c.execute("SELECT COUNT(*) FROM proposals WHERE status='PENDING_ADMIN'").fetchone()[0]
+if r:
+    print(f"[RSI v8] {r[0]} status={r[1]} PASS={r[2]} WARN={r[3]} FAIL={r[4]} PENDING_ADMIN={p}")
+'@ | python -
 } catch {
     Write-Host "[RSI v8] Post-build audit skipped: $_"
 } finally {

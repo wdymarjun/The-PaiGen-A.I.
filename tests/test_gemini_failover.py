@@ -131,12 +131,12 @@ class TestGeminiFailover(unittest.TestCase):
         self.assertEqual(hit[:2], (140, 120))
 
     def test_rest_interactions_and_render_cloud_gemini_v1(self):
-        """REST Interactions API uses x-goog-api-key + gemini-4-hydrogen and includes cloud feed history."""
+        """Render cloud Gemini generateContent uses x-goog-api-key + gemini-3.5-flash-lite and includes cloud feed history."""
         seen = []
 
         def fake_urlopen(req, timeout=15):
             seen.append((req.full_url, dict(req.header_items()), json.loads(req.data.decode("utf-8"))))
-            return _DummyResp({"output_text": "Cloud Gemini reply."})
+            return _DummyResp({"candidates": [{"content": {"parts": [{"text": "Cloud Gemini reply."}]}}]})
 
         vercel_api._MEM_KV.clear()
         vercel_api._append_chat_feed("user", "My name is Arjun", origin="mobile")
@@ -148,10 +148,9 @@ class TestGeminiFailover(unittest.TestCase):
         self.assertEqual(res["engine"], "render_gemini")
         self.assertEqual(res["reply"], "Cloud Gemini reply.")
         url, headers, body = seen[0]
-        self.assertEqual(url, "https://generativelanguage.googleapis.com/v1/interactions")
+        self.assertIn("generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent", url)
         self.assertEqual(headers.get("X-goog-api-key"), "AIzaCloudTestKey")
-        self.assertEqual(body["model"], "gemini-4-hydrogen")
-        self.assertIn("My name is Arjun", body["input"])
+        self.assertIn("My name is Arjun", json.dumps(body["contents"]))
 
     def test_local_ollama_only_mode_blocks_gemini_api(self):
         """Default personal-assistant mode stays strictly on Ollama and never invokes Gemini API."""

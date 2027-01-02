@@ -551,6 +551,12 @@ def _extract_wiki_topic(query: str) -> str:
     q = (query or "").strip()
     if not q:
         return ""
+    m_clause = re.search(
+        r"(?i)\b(?:search\s+wikipedia(?:\s+(?:for|about))?|search\s+wiki(?:\s+(?:for|about))?|wikipedia(?:\s+(?:on|for|about))?|wiki\s*:|wiki(?:\s+(?:on|for|about))?|look\s+up(?:\s+wikipedia(?:\s+(?:on|for|about))?)?|according\s+to\s+wiki(?:pedia)?|history\s+of)\s+(.+)$",
+        q,
+    )
+    if m_clause:
+        q = m_clause.group(1)
     for pat in (
         r"(?i)\b(?:search\s+wikipedia(?:\s+(?:for|about))?|search\s+wiki(?:\s+(?:for|about))?|wikipedia(?:\s+(?:on|for|about))?|wiki\s*:|wiki(?:\s+(?:on|for|about))?|look\s+up|according\s+to\s+wiki(?:pedia)?|tell\s+me\s+about\s+the\s+history\s+of|history\s+of)\s+",
         r"(?i)\b(?:on|from|via)\s+wikipedia\b",

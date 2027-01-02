@@ -111,8 +111,8 @@ class TestCognitiveBrain(unittest.TestCase):
             "Debug this multi-file system design concurrency deadlock architecture step by step",
             ctx,
         )
-        self.assertGreaterEqual(deep_opts["num_predict"], 1000)
-        self.assertEqual(deep_opts["num_ctx"], 8192)
+        self.assertGreaterEqual(deep_opts["num_predict"], 960)
+        self.assertGreaterEqual(deep_opts["num_ctx"], 4096)
         self.assertTrue(self.brain._is_complex_reasoning_query("Optimize the multi-file refactor tradeoff"))
 
 

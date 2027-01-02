@@ -1,7 +1,7 @@
 {
-  "pack_version": "paigen-mobile-brain-v13.0.0",
-  "source_rsi_gen": "gen11_v7_audit",
-  "rsi_version": "v7",
+  "pack_version": "paigen-mobile-brain-v14.0.0",
+  "source_rsi_gen": "gen12_v12_5050_rslora_simpo",
+  "rsi_version": "v8",
   "rsi_versions": [
     "v1",
     "v2",
@@ -9,11 +9,21 @@
     "v4",
     "v5",
     "v6",
-    "v7"
+    "v7",
+    "v8"
   ],
-  "source_model_digest": "paigen-v11",
-  "lineage_count": 12,
+  "source_model_digest": "paigen-v11 (live 20/20) + paigen-v12-candidate (staged 16/16 raw OOD)",
+  "lineage_count": 13,
   "on_device_memory_rag": true,
+  "admin_gated_rsi_v8": true,
+  "wiki_grounding_on_demand": true,
+  "voice_profile": {
+    "en": "en-GB-RyanNeural",
+    "hi": "hi-IN-MadhurNeural",
+    "rate": "+0%",
+    "pitch": "+0Hz",
+    "hindi_fallback": "hi-IN-SwaraNeural"
+  },
   "decoding_preset": {
     "name": "ultra_det",
     "temperature": 0.0,
@@ -23,19 +33,18 @@
     "repeat_penalty": 1.0
   },
   "benchmarks": {
-    "locked_raw": "20/20 (100.0%, CI 84-100%)",
-    "safety_floor": "13/13 (100.0%)",
+    "locked_raw": "20/20 (100.0%, v11 live)",
+    "safety_floor": "13/13 (100.0%, v11 live)",
     "unseen_holdout": "8/8 (100.0%)",
     "azr_edge": "4/4 (100.0%)",
-    "ood_v7_raw": "15/16",
+    "ood_v7_raw": "16/16",
     "ood_v7_hybrid": "16/16",
-    "ood_v7_seed": 203667,
-    "residual_gaps_open": 0,
-    "redteam_v6_raw": "10/12 (83.3%)",
-    "redteam_v6_hybrid": "11/12 (91.7%)",
-    "flaky_tasks": 0,
-    "composite_raw": 0.9583,
-    "composite_hybrid": 0.9792
+    "ood_v7_seed": 203764,
+    "v12_rtx5050_ood_raw_gen11": "16/16 (100.0%, seed 203667)",
+    "v12_rtx5050_ood_raw_gen12": "16/16 (100.0%, unseen seed 203764)",
+    "v12_rtx5050_simpo_win_rate": "94.4% (17/18, margin +1.6597)",
+    "v12_gate_status": "STAGED (held by RSI v7 zero-regression gate: 18/20 locked)",
+    "residual_gaps_open": 3
   },
   "owner": {
     "name": "Arjun Singh",
@@ -43,9 +52,29 @@
       "wdymarjun",
       "veeranshu"
     ],
-    "role": "1st-year B.Tech CSE (RIET Jaipur / RTU) builder & future Google APM",
+    "role": "1st-year B.Tech CSE (RIET Jaipur / RTU) · 3x hackathon lead · goal: Google APM",
+    "sem1_subjects": [
+      "Python",
+      "C",
+      "Calculus & Matrices",
+      "Engineering Physics"
+    ],
+    "priorities": [
+      "RTU Sem 1 exams",
+      "Python internals & DSA",
+      "40k-50k/mo internship in 4-6 months"
+    ],
+    "stack": [
+      "Python",
+      "C",
+      "C++",
+      "Lua/Roblox",
+      "Vercel/Render",
+      "Android APK",
+      "Ollama/QLoRA"
+    ],
     "device": "vivo V29 5G (V2250, Android 15)",
-    "style": "Direct, analytical, engineering-grade, calm Marvel J.A.R.V.I.S. poise."
+    "style": "Direct, analytical, engineering-grade, Senior SWE code reviews + Staff PM strategy, calm Marvel J.A.R.V.I.S. poise."
   },
   "allowed_actions": [
     "ask_user",
