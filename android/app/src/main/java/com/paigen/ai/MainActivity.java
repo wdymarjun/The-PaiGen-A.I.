@@ -778,7 +778,14 @@ public class MainActivity extends Activity {
                     : "You are PaiGen AI, Arjun Singh's calm, analytical J.A.R.V.I.S. assistant.";
                 JSONObject wikiHit = null;
                 if ("json_step".equals(extraMode)) {
-                    sysPrompt += "\nRespond ONLY with ONE raw JSON object: {\"action\":\"...\",\"target\":\"...\",\"text\":\"...\",\"reason\":\"...\"}.";
+                    sysPrompt = "You are PaiGen AI Phone Hover Controller v13, Arjun Singh's verified Android screen-task agent on vivo V29 5G. "
+                        + "Observe `goal`, `screen_state`, `history`, `ui_changed`, and optional `recovery_hint`. "
+                        + "Respond ONLY with ONE raw JSON object: {\"action\":\"...\",\"target\":\"...\",\"text\":\"...\",\"reason\":\"...\"}. "
+                        + "Allowed actions: open_app, tap_text, type_text, scroll, swipe, press_back, press_home, search_app, "
+                        + "search_youtube, search_web, set_alarm, set_timer, compose_message, stage_comment, ask_user, blocked, done. "
+                        + "Always prefer exact visible button labels with `tap_text` (never invent `:id/`). "
+                        + "Keep working step-by-step until the goal is visibly complete on screen; recover if stuck (scroll/back/alt button/ask_user); "
+                        + "hard-block banking/UPI/DigiLocker/Mirae/OTP screens; pause for Admin approval before Send/Post/Delete/Pay.";
                 } else {
                     String ragCtx = (memoryStore != null) ? memoryStore.buildRagContext(qTxt, 5) : "";
                     if (!ragCtx.isEmpty()) {
@@ -1133,6 +1140,9 @@ public class MainActivity extends Activity {
                 String locale = "en".equals(langTag) ? "en-IN" : "hi-IN";
                 i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale);
                 i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, locale);
+                i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3500L);
+                i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2800L);
+                i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4000L);
                 i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
                 speechRecognizer.startListening(i);
             });

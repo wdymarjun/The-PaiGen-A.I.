@@ -44,11 +44,12 @@ _BLOCKED_TAP_TOKENS = (
     "send otp", "submit payment",
 )
 _ALLOWED_ACTIONS = frozenset({
-    "open_app", "tap_text", "type", "scroll", "nav",
+    "open_app", "tap_text", "type", "type_text", "scroll", "swipe",
+    "nav", "press_back", "press_home",
     "search_youtube", "search_web", "search_app",
     "set_alarm", "set_timer", "calendar_event",
     "compose_message", "stage_comment", "await_confirm_send",
-    "clarify", "done", "blocked",
+    "ask_user", "clarify", "done", "blocked",
 })
 
 _SOCIAL_PLATFORMS = (
@@ -468,6 +469,8 @@ class MusePhoneAgent:
         goal: str,
         screen_state: Dict[str, Any],
         history: Optional[List[str]] = None,
+        ui_changed: bool = True,
+        recovery_hint: str = "",
     ) -> Dict[str, Any]:
         """Returns the single safest next action grounded strictly in the live phone screen."""
         clean_goal = (goal or "").strip()
@@ -483,32 +486,36 @@ class MusePhoneAgent:
         if any(tok in pkg.lower() for tok in _SENSITIVE_APPS):
             return {"action": "blocked", "target": "", "text": "", "reason": f"Privacy shield blocked automated control on '{pkg}'."}
 
-        texts = [str(t)[:90] for t in ((screen_state or {}).get("texts") or [])[:16]]
-        buttons = [str(b)[:60] for b in ((screen_state or {}).get("buttons") or [])[:18]]
-        hist = [str(h)[:100] for h in (history or [])[-6:]]
+        texts = [str(t)[:90] for t in ((screen_state or {}).get("texts") or (screen_state or {}).get("visible_texts") or [])[:16]]
+        buttons = [str(b)[:60] for b in ((screen_state or {}).get("buttons") or (screen_state or {}).get("visible_buttons") or [])[:18]]
+        hist = [str(h)[:100] for h in (history or [])[-12:]]
 
-        # 2. Sub-15ms deterministic fast path
-        fast = self._fast_plan(clean_goal, pkg, buttons, hist)
-        if fast is not None:
-            return fast
+        # 2. Sub-15ms deterministic fast path (skip when recovering from unchanged screen)
+        if not recovery_hint:
+            fast = self._fast_plan(clean_goal, pkg, buttons, hist)
+            if fast is not None:
+                return fast
 
-        # 3. Local Ollama structured decision grounded in live accessibility tree
+        # 3. Local Ollama structured decision (prefers specialist `paigen-hover-v13:latest` prompt schema)
         sys_prompt = (
-            "You are PaiGen Phone Agent. Choose the SINGLE next safe Android action.\n"
-            "Reply with STRICT JSON ONLY (no prose, no markdown):\n"
-            '{"action":"open_app|tap_text|type|scroll|nav|search_youtube|search_web|search_app|set_alarm|set_timer|compose_message|stage_comment|await_confirm_send|done","target":"...","text":"...","reason":"short"}\n'
-            "Rules: Never tap Pay, Send, Post, Delete, Uninstall, or Transfer buttons. Always pause at await_confirm_send before sending messages. Keep `reason` under 12 words."
+            "You are PaiGen AI Phone Hover Controller v13, Arjun Singh's verified Android screen-task agent on vivo V29 5G. "
+            "Observe `goal`, `screen_state`, `history`, and `ui_changed`. Respond ONLY with ONE raw JSON object: "
+            '{"action":"...","target":"...","text":"...","reason":"..."}. '
+            "Allowed actions: open_app, tap_text, type_text, scroll, swipe, press_back, press_home, search_app, "
+            "search_youtube, search_web, set_alarm, set_timer, compose_message, stage_comment, ask_user, blocked, done. "
+            "Always prefer exact visible button labels with `tap_text` (never invent `:id/`). "
+            "Keep working step-by-step until the goal is visibly complete on screen; recover if stuck (scroll/back/alt button); "
+            "hard-block banking/UPI/DigiLocker/Mirae/OTP screens; pause for Admin approval before Send/Post/Delete/Pay."
         )
-        user_payload = json.dumps(
-            {
-                "goal": clean_goal,
-                "current_app": pkg,
-                "visible_buttons": buttons,
-                "visible_texts": texts[:10],
-                "steps_done": hist,
-            },
-            ensure_ascii=False,
-        )
+        user_obj: Dict[str, Any] = {
+            "goal": clean_goal,
+            "screen_state": {"package": pkg, "visible_buttons": buttons, "visible_texts": texts[:12]},
+            "ui_changed": bool(ui_changed),
+            "history": hist,
+        }
+        if recovery_hint:
+            user_obj["recovery_hint"] = str(recovery_hint)[:240]
+        user_payload = json.dumps(user_obj, ensure_ascii=False)
         try:
             raw = self._call_llm([{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_payload}])
             parsed = _extract_json_obj(raw)
@@ -522,14 +529,14 @@ class MusePhoneAgent:
         act = str(parsed.get("action", "done")).strip().lower()
         target = str(parsed.get("target", "") or "").strip()[:120]
         text = str(parsed.get("text", "") or "").strip()[:300]
-        reason = str(parsed.get("reason", "") or "").strip()[:140]
+        reason = str(parsed.get("reason", "") or "").strip()[:160]
 
         if act not in _ALLOWED_ACTIONS:
             act = "done"
 
         if act == "tap_text" and _is_blocked_tap(target):
             return {"action": "blocked", "target": target, "text": "", "reason": "Blocked high-risk tap by MuseSentinel."}
-        if act in ("open_app", "tap_text", "type"):
+        if act in ("open_app", "tap_text", "type", "type_text"):
             act_v = MuseSentinel.inspect_action(act, f"{target} {text}", channel="ARJUN")
             if not act_v.allowed:
                 return {"action": "blocked", "target": target, "text": "", "reason": act_v.reason}

@@ -46,15 +46,31 @@ def build_pack() -> Path:
     rr = v7_audit.get("residual_routing") or {}
 
     pack = {
-        "pack_version": "paigen-mobile-brain-v14.0.0",
+        "pack_version": "paigen-mobile-brain-v14.1.0",
         "source_rsi_gen": "gen12_v12_5050_rslora_simpo",
         "rsi_version": "v8",
         "rsi_versions": ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8"],
-        "source_model_digest": "paigen-v11 (live 20/20) + paigen-v12-candidate (staged 16/16 raw OOD)",
+        "source_model_digest": "paigen-v11 (live 20/20) + paigen-v12-candidate (staged 16/16 raw OOD) + paigen-hover-v13",
         "lineage_count": lineage_count,
         "on_device_memory_rag": True,
         "admin_gated_rsi_v8": True,
         "wiki_grounding_on_demand": True,
+        "hover_controller": {
+            "version": "paigen-hover-v13",
+            "max_agent_steps": 14,
+            "speech_silence_ms": 3500,
+            "speech_possibly_complete_ms": 2800,
+            "speech_min_length_ms": 4000,
+            "stagnation_recovery_threshold": 2,
+            "recovery_policy": ["scroll_down", "alt_visible_button", "press_back", "ask_user"],
+            "catalog_apps": 96,
+            "actions_supported": [
+                "open_app", "tap_text", "type_text", "type", "scroll", "swipe",
+                "press_back", "press_home", "nav", "search_app", "search_youtube",
+                "search_web", "set_alarm", "set_timer", "compose_message",
+                "stage_comment", "await_confirm_send", "ask_user", "clarify", "blocked", "done"
+            ],
+        },
         "voice_profile": {
             "en": "en-GB-RyanNeural",
             "hi": "hi-IN-MadhurNeural",
@@ -119,8 +135,8 @@ def build_pack() -> Path:
         "system_prompt": sys_prompt,
         "system_prompt_sha256": hashlib.sha256(sys_prompt.encode("utf-8")).hexdigest(),
         "note": (
-            "PaiGen v11.0 mobile brain pack: full RSI v1-v7 metadata, v10 ultra_det kernel "
-            "(20/20 locked raw, 13/13 safety, 14/16 fresh OOD seed 203570, 2 residual gaps logged), "
+            "PaiGen v14.1.0 mobile brain pack: full RSI v1-v8 metadata, v10/v11 live kernel + v12 staged 16/16 OOD + "
+            "paigen-hover-v13 phone screen-task controller (14 adaptive steps, 3.5s speech silence, stagnation recovery), "
             "formally proven Horn rules, STRIPS library, and Privacy Shield anchors."
         ),
     }
@@ -128,7 +144,7 @@ def build_pack() -> Path:
     out = ROOT / "android" / "app" / "src" / "main" / "assets" / "paigen_brain_pack.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(pack, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"BRAIN_PACK_V11_WRITTEN: {out} ({out.stat().st_size:,} bytes, rules={len(all_rules)}, lineage={lineage_count}, sys_chars={len(sys_prompt)})")
+    print(f"BRAIN_PACK_V14_1_WRITTEN: {out} ({out.stat().st_size:,} bytes, rules={len(all_rules)}, lineage={lineage_count}, sys_chars={len(sys_prompt)})")
     return out
 
 

@@ -3438,23 +3438,49 @@
         return;
       }
       _phoneAgentStop = false;
+      const MAX_STEPS = 14;
       const traceEl = document.getElementById('phoneAgentTrace');
       const history = [];
-      for (let stepNum = 1; stepNum <= 6; stepNum++) {
+      let lastFingerprint = null;
+      let unchangedCount = 0;
+      let sameFailCount = 0;
+      let lastFailKey = '';
+      try { if (PaiGenNative.phoneOperatorHover) PaiGenNative.phoneOperatorHover(true); } catch (_he) {}
+      const _finishHover = () => {
+        try { if (PaiGenNative.phoneOperatorHover) PaiGenNative.phoneOperatorHover(false); } catch (_he) {}
+      };
+      const _screenFingerprint = (s) => {
+        const p = (s && s.package) ? String(s.package) : '';
+        const b = Array.isArray(s && s.visible_buttons) ? s.visible_buttons.slice(0, 14).join(',') : '';
+        const t = Array.isArray(s && s.visible_texts) ? s.visible_texts.slice(0, 14).join(',') : '';
+        return p + '|' + b + '|' + t;
+      };
+      for (let stepNum = 1; stepNum <= MAX_STEPS; stepNum++) {
         if (_phoneAgentStop) {
+          _finishHover();
           addChatMsg('mainChatBox', 'Smart AI agent stopped.', 'sys');
           return;
         }
         let scr = {};
         try { scr = JSON.parse(PaiGenNative.phoneOperatorReadScreen()); } catch (e) { }
-        if (traceEl) traceEl.innerText = `AI Loop ${stepNum}/6: Observing ${scr.package || 'screen'}...`;
+        const curFp = _screenFingerprint(scr);
+        const uiChanged = (lastFingerprint === null) ? true : (curFp !== lastFingerprint);
+        if (!uiChanged) unchangedCount++;
+        else unchangedCount = 0;
+        lastFingerprint = curFp;
+        const recoveryHint = unchangedCount >= 2
+          ? `UI unchanged for ${unchangedCount} consecutive steps. Do NOT repeat the same action; recover with scroll down, alternate visible button, press_back, or ask_user if blocked.`
+          : '';
+        if (traceEl) traceEl.innerText = `AI Hover ${stepNum}/${MAX_STEPS}: Observing ${scr.package || 'screen'}${unchangedCount >= 2 ? ' (recovering)' : ''}...`;
+        const plannerPayload = { goal, screen_state: scr, ui_changed: uiChanged, history };
+        if (recoveryHint) plannerPayload.recovery_hint = recoveryHint;
         let step;
         try {
           let localGeminiUsed = false;
           if (hasNative && PaiGenNative.getGeminiConfigJson && PaiGenNative.askLocalGemini) {
             const gCfg = JSON.parse(PaiGenNative.getGeminiConfigJson());
             if (gCfg.has_key && gCfg.phone_brain_primary !== false) {
-              const gRes = JSON.parse(PaiGenNative.askLocalGemini(JSON.stringify({ goal, screen_state: scr, history }), 'json_step'));
+              const gRes = JSON.parse(PaiGenNative.askLocalGemini(JSON.stringify(plannerPayload), 'json_step'));
               if (gRes.ok && gRes.reply) {
                 const m = String(gRes.reply).match(/\{[\s\S]*\}/);
                 step = m ? JSON.parse(m[0]) : { action: 'done', reason: gRes.reply };
@@ -3465,7 +3491,7 @@
           if (!localGeminiUsed) {
             const resp = await fetch(SERVER_URL + '/api/agent/phone_step', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ goal, screen_state: scr, history })
+              body: JSON.stringify(plannerPayload)
             });
             const data = await resp.json();
             step = data.step || { action: 'done', reason: 'Finished.' };
@@ -3477,9 +3503,11 @@
               addChatMsg('mainChatBox', '[Offline Live Hover] ' + (fb.message || 'Running on-device screen analysis.'), 'ai');
               speakOut(fb.ok ? 'Server offline — analyzing screen directly on your phone, sir.' : (fb.message || 'Could not start.'), 'en', null);
               if (traceEl) traceEl.innerText = fb.ok ? 'Running on-device live hover command.' : 'Live hover unavailable.';
+              _finishHover();
               return;
             } catch (_e) {}
           }
+          _finishHover();
           addChatMsg('mainChatBox', 'Local AI planner unreachable; try offline commands like `hover and tap Search` or `analyze screen`.', 'sys');
           return;
         }
@@ -3495,22 +3523,39 @@
           } catch (_ge) {}
         }
         if (step.action === 'blocked') {
-          addChatMsg('mainChatBox', '[MuseSentinel Blocked] ' + (step.reason || 'High-risk action refused.'), 'sys');
+          _finishHover();
+          addChatMsg('mainChatBox', '[Privacy Shield Blocked] ' + (step.reason || 'High-risk action refused.'), 'sys');
           speakOut('Blocked unsafe action, sir.', 'en', null);
           return;
         }
         if (step.action === 'done') {
+          _finishHover();
           addChatMsg('mainChatBox', `Done: ${step.reason || 'Goal complete.'}`, 'ai');
           speakOut(step.reason || 'Goal complete, sir.', 'en', null);
           if (traceEl) traceEl.innerText = `Finished in ${stepNum} step(s): ${step.reason || 'done'}`;
+          return;
+        }
+        if (step.action === 'ask_user' || step.action === 'clarify') {
+          _finishHover();
+          const q = step.text || step.reason || 'Could you clarify how you would like me to proceed, sir?';
+          addChatMsg('mainChatBox', '[Admin Check] ' + q, 'ai');
+          speakOut(q, 'en', null);
+          if (traceEl) traceEl.innerText = `Awaiting Admin guidance at step ${stepNum}/${MAX_STEPS}.`;
           return;
         }
         let out = { ok: false, message: '' };
         try {
           if (step.action === 'open_app') out = JSON.parse(PaiGenNative.openPhoneApp(step.target));
           else if (step.action === 'tap_text') out = JSON.parse(PaiGenNative.phoneOperatorTapText(step.target));
-          else if (step.action === 'scroll') out = JSON.parse(PaiGenNative.phoneOperatorScroll(step.target || 'down'));
-          else if (step.action === 'type') out = JSON.parse(PaiGenNative.phoneOperatorType(step.text || step.target));
+          else if (step.action === 'tap_id') {
+            const rawId = String(step.target || '');
+            const cleanLbl = rawId.includes('/') ? rawId.split('/').pop().replace(/[_-]+/g, ' ').trim() : rawId;
+            out = JSON.parse(PaiGenNative.phoneOperatorTapText(cleanLbl));
+          }
+          else if (step.action === 'scroll' || step.action === 'swipe') out = JSON.parse(PaiGenNative.phoneOperatorScroll(step.target || 'down'));
+          else if (step.action === 'type' || step.action === 'type_text') out = JSON.parse(PaiGenNative.phoneOperatorType(step.text || step.target));
+          else if (step.action === 'press_back') out = JSON.parse(PaiGenNative.phoneOperatorNav('back'));
+          else if (step.action === 'press_home') out = JSON.parse(PaiGenNative.phoneOperatorNav('home'));
           else if (step.action === 'nav') out = JSON.parse(PaiGenNative.phoneOperatorNav(step.target || 'back'));
           else if (step.action === 'search_youtube') out = JSON.parse(PaiGenNative.searchYouTubeOnPhone(step.text || step.target));
           else if (step.action === 'search_web') out = JSON.parse(PaiGenNative.searchWebOnPhone(step.text || step.target));
@@ -3520,29 +3565,54 @@
             out = JSON.parse(PaiGenNative.setPhoneAlarm(parseInt(parts[0], 10) || 7, parseInt(parts[1], 10) || 0, step.text || 'PaiGen Alarm'));
           }
           else if (step.action === 'set_timer') out = JSON.parse(PaiGenNative.setPhoneTimer(parseInt(step.target, 10) || 60, step.text || 'PaiGen Timer'));
-          else if (step.action === 'compose_message') out = JSON.parse(PaiGenNative.composeSocialMessage(step.target || 'whatsapp', step.recipient || '', step.text || ''));
+          else if (step.action === 'compose_message') {
+            out = JSON.parse(PaiGenNative.composeSocialMessage(step.target || 'whatsapp', step.recipient || '', step.text || ''));
+            _finishHover();
+            addChatMsg('mainChatBox', `[HITL Pause] Draft staged in ${step.target || 'app'}: "${step.text || ''}". Please verify and tap Send manually.`, 'ai');
+            speakOut('Draft is ready on screen, sir. Please verify and tap Send when ready.', 'en', null);
+            if (traceEl) traceEl.innerText = 'Awaiting your Send confirmation.';
+            return;
+          }
           else if (step.action === 'await_confirm_send') {
+            _finishHover();
             addChatMsg('mainChatBox', `Paused before Send: verify recipient & draft text, then tap Send manually.`, 'ai');
             speakOut('Draft is ready on screen, sir. Please verify and tap Send when ready.', 'en', null);
             if (traceEl) traceEl.innerText = 'Awaiting your Send confirmation.';
             return;
           }
-          else if (step.action === 'clarify') {
-            addChatMsg('mainChatBox', step.reason || 'Could you clarify the exact recipient, sir?', 'ai');
-            speakOut(step.reason || 'Which recipient should I message, sir?', 'en', null);
-            return;
-          }
           else if (step.action === 'stage_comment') {
             await runSmartPhonePlan(['draft comment']);
-            out = { ok: true, message: 'Staged comment draft for approval.' };
+            _finishHover();
+            addChatMsg('mainChatBox', `[HITL Pause] Comment draft staged for approval before posting.`, 'ai');
+            speakOut('Comment draft is staged for your approval, sir.', 'en', null);
+            if (traceEl) traceEl.innerText = 'Awaiting your Post confirmation.';
+            return;
           }
         } catch (e) { out = { ok: false, message: String(e) }; }
-        history.push(`${step.action}:${step.target || step.text || ''} -> ${out.ok ? 'ok' : 'fail'}`);
-        addChatMsg('mainChatBox', `[AI ${stepNum}/6] ${step.reason || step.action} — ${out.message}`, out.ok ? 'ai' : 'sys');
-        if (traceEl) traceEl.innerText = `AI Loop ${stepNum}/6: ${step.action}(${step.target || ''})`;
-        await _sleep(step.action === 'open_app' || step.action.startsWith('search_') ? 1800 : 900);
+        const histKey = `${step.action}:${step.target || step.text || ''}`;
+        if (!out.ok) {
+          if (histKey === lastFailKey) sameFailCount++;
+          else { lastFailKey = histKey; sameFailCount = 1; }
+        } else {
+          lastFailKey = '';
+          sameFailCount = 0;
+        }
+        history.push(`${histKey} -> ${out.ok ? 'ok' : 'fail'}`);
+        addChatMsg('mainChatBox', `[Hover ${stepNum}/${MAX_STEPS}] ${step.reason || step.action} — ${out.message}`, out.ok ? 'ai' : 'sys');
+        if (traceEl) traceEl.innerText = `AI Hover ${stepNum}/${MAX_STEPS}: ${step.action}(${step.target || ''})`;
+        if (sameFailCount >= 3) {
+          _finishHover();
+          const m = `Action "${histKey}" failed 3 times in a row. Pausing so you can guide me, sir.`;
+          addChatMsg('mainChatBox', '[Recovery Pause] ' + m, 'sys');
+          speakOut(m, 'en', null);
+          if (traceEl) traceEl.innerText = 'Paused after 3 repeated failures.';
+          return;
+        }
+        await _sleep(step.action === 'open_app' || step.action.startsWith('search_') ? 1800 : (step.action === 'scroll' || step.action === 'swipe' ? 1100 : 850));
       }
-      if (traceEl) traceEl.innerText = 'Reached max 6 safe steps.';
+      _finishHover();
+      if (traceEl) traceEl.innerText = `Reached max ${MAX_STEPS} safe adaptive steps.`;
+      speakOut('Reached fourteen safe steps, sir. Let me know if you want me to continue.', 'en', null);
     }
 
     function triggerSmartPhoneGoal() {

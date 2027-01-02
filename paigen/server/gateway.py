@@ -1585,13 +1585,29 @@ async def handle_phone_agent_step(request: web.Request) -> web.Response:
     goal = str(body.get("goal", "")).strip()
     screen_state = body.get("screen_state") if isinstance(body.get("screen_state"), dict) else {}
     history = body.get("history") if isinstance(body.get("history"), list) else []
+    ui_changed = bool(body.get("ui_changed", True))
+    recovery_hint = str(body.get("recovery_hint", "") or "").strip()
+    hover_model = os.environ.get("PAIGEN_HOVER_MODEL", "paigen-hover-v13:latest")
+    # Prefer specialist hover controller if pulled/registered in Ollama; else fall back cleanly
+    planner_model = controller.brain.model_name
+    try:
+        import urllib.request as _ur
+        with _ur.urlopen(f"{controller.brain.ollama_base_url.rstrip('/')}/api/tags", timeout=1.0) as _r:
+            _tags = {m.get("name", "") for m in json.loads(_r.read().decode("utf-8")).get("models", [])}
+            if hover_model in _tags:
+                planner_model = hover_model
+    except Exception:
+        pass
     agent = MusePhoneAgent(
-        model_name=controller.brain.model_name,
+        model_name=planner_model,
         ollama_base_url=controller.brain.ollama_base_url,
     )
     loop = asyncio.get_event_loop()
-    step = await loop.run_in_executor(None, lambda: agent.plan_next_step(goal, screen_state, history))
-    return web.json_response({"status": "success", "step": step})
+    step = await loop.run_in_executor(
+        None,
+        lambda: agent.plan_next_step(goal, screen_state, history, ui_changed=ui_changed, recovery_hint=recovery_hint),
+    )
+    return web.json_response({"status": "success", "model": planner_model, "step": step})
 
 
 async def handle_phone_agent_plan(request: web.Request) -> web.Response:
